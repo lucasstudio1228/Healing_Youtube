@@ -3,6 +3,7 @@ import { useSettings, useUpdateSettings, useTestApi } from '../../api/settings';
 import type { AppSettingsUpdate, ApiTestResult } from '../../types';
 import { YoutubeGpmSettings } from './YoutubeGpmSettings';
 import { ThumbnailAiSettings } from './ThumbnailAiSettings';
+import { AppUpdateSettings } from './AppUpdateSettings';
 
 interface Props {
   open: boolean;
@@ -221,6 +222,9 @@ export function SettingsModal({ open, onClose }: Props) {
 
             {/* YouTube / GPMLogin */}
             <YoutubeGpmSettings />
+
+            {/* Cập nhật phần mềm từ GitHub */}
+            <AppUpdateSettings />
           </div>
         )}
 

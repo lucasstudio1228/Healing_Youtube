@@ -444,15 +444,23 @@ def step_assemble(project_id: int,
                            "Audio, HOẶC upload 1 track nhạc nền, trước khi ghép "
                            "video (hoặc chỉ định audio_path).")
     P = config.PARAMS
-    clip_dir = config.clips_dir(project_id, project_name)
-    expected = [clip_dir / f"clip_{i:02d}.mp4"
-                for i in range(P.total_clips)]
-    missing = [p.name for p in expected if not p.exists()]
-    if missing:
+    vs = project_video_settings(project_id)
+    source, fps = vs["source"], vs["fps"]
+    own = [str(p) for p in list_own_clips(project_id, project_name)]
+    clips: list[str] = []
+    if source in ("ai", "mixed"):
+        have = ai_clip_paths(project_id, project_name)
+        if len(have) < P.total_clips:
+            expected = [f"clip_{i:02d}.mp4" for i in range(P.total_clips)]
+            missing = [n for n in expected if n not in {p.name for p in have}]
+            raise RuntimeError(
+                f"Chưa đủ {P.total_clips} clip để ghép; còn thiếu: "
+                f"{', '.join(missing)}.")
+        clips = [str(p) for p in have]
+    if source in ("own", "mixed") and not own:
         raise RuntimeError(
-            f"Chưa đủ {P.total_clips} clip để ghép; còn thiếu: "
-            f"{', '.join(missing)}.")
-    clips = [str(p) for p in expected]
+            "Project dùng video tự quay nhưng chưa có video nào — thêm video ở "
+            "phần Video (mục «Video tự quay») rồi ghép lại.")
 
     dur = probe_duration(audio)
 
@@ -460,9 +468,17 @@ def step_assemble(project_id: int,
     # còn lại (mỗi clip một bối cảnh riêng) được trộn ngẫu nhiên thành cycle rồi
     # loop; mỗi clip xuất hiện đúng một lần/cycle. Cycle đủ nhiều clip phân biệt
     # nên cả trong cycle lẫn qua ranh giới loop đều thỏa T+10.
+    # «own»: intro = video tự quay đầu tiên, vòng lặp gồm TẤT CẢ video tự quay.
+    # «mixed»: intro = clip_00 AI, vòng lặp = clip AI còn lại + video tự quay.
     import random
-    rest = clips[1:]
-    random.Random(seed).shuffle(rest)
+    shuffle_on = vs["effects"].get("shuffle", True)
+    if source == "own":
+        clips = [own[0]]
+        rest = list(own)
+    else:
+        rest = clips[1:] + (own if source == "mixed" else [])
+    if shuffle_on:
+        random.Random(seed).shuffle(rest)
 
     # Intro = clip_00 (dựng lại cảnh ảnh bìa từ ảnh 0 + hai bảng nguyên liệu).
     intro = clips[0]
@@ -473,7 +489,10 @@ def step_assemble(project_id: int,
     style, subtitle, finish, recipe = _title_look(project_id, project_name)
     # Nhạc chill: MỌI video (cả chỉ cảnh vật) slow motion + chuyển cảnh dài, mềm
     # (2026-10-28 — trước đây cảnh vật phát 1.0x, chuyển cảnh 2.6–3.2s → "trôi quá nhanh").
-    finish = config.chill_finish(finish)
+    finish = config.apply_video_effects(config.chill_finish(finish), vs["effects"])
+    if source == "own":
+        ensure_cover_from_own(project_id, project_name, log=lambda m: progress_cb(m, 3.0),
+                              framing=finish.get("framing", "fit"))
     if recipe:
         from .channel_looks import look_info
         progress_cb(f"Phong cách kênh «{look_info(recipe.get('look'))['label']}»: chữ "
@@ -513,12 +532,14 @@ def step_assemble(project_id: int,
                 bg_hint=str(cover) if cover.exists() else None):
             intro = str(titled_intro)
     seq = [intro, *rest]
-    head = ("Intro thumbnail → clip 00 một lần" if lead_image
-            else "Intro clip 00 (chữ font) một lần")
+    src_label = {"ai": "clip AI", "own": "video tự quay",
+                 "mixed": "clip AI + video tự quay"}[source]
+    head = ("Intro thumbnail → clip đầu một lần" if lead_image
+            else "Intro clip đầu (chữ font) một lần")
     progress_cb(
-        f"{head}; shuffle T+{P.t_window} cycle "
-        f"{len(seq) - 1} clip còn lại, chuyển cảnh {finish['transition']} "
-        f"{finish['blend_seconds']:.1f}s, tốc độ {finish['slow_speed']:.2f}x, "
+        f"{head}; {'shuffle' if shuffle_on else 'giữ thứ tự'} cycle "
+        f"{len(seq) - 1} {src_label}, chuyển cảnh {finish['transition']} "
+        f"{finish['blend_seconds']:.1f}s, tốc độ {finish['slow_speed']:.2f}x · {fps}fps, "
         f"lặp đến {dur:.0f}s", 5.0)
 
     out = config.final_dir(project_id, project_name) / "final.mp4"
@@ -527,9 +548,12 @@ def step_assemble(project_id: int,
         blend_seconds=finish["blend_seconds"], slow_speed=finish["slow_speed"],
         grade=finish["grade"], transition=finish["transition"],
         lead_image=lead_image, lead_seconds=config.INTRO_THUMBNAIL_SECONDS,
+        fps=fps,
         smooth_slowmo=config.SMOOTH_SLOWMO,
         slowmo_cache=config.final_dir(project_id, project_name) / "_slowmo",
         slowmo_workers=config.SLOWMO_WORKERS,
+        slowmo_engine=config.SLOWMO_ENGINE,
+        framing=finish.get("framing", "fit"),
         cancel_check=getattr(progress_cb, "is_cancelled", None),
         progress_cb=lambda m, p: progress_cb(m, 5.0 + p * 0.95),
     )
@@ -558,6 +582,11 @@ def render_thumbnail(project_id: int, project_name: str | None,
     from .thumbnail import render_title
     title = (project_name or "Healing").strip()
     src0 = config.images_dir(project_id, project_name) / "0.png"
+    if project_video_settings(project_id)["source"] == "own":
+        # Video tự quay: ảnh nền = khung hình đầu của video ⭐ (lấy lại nếu đổi video)
+        ensure_cover_from_own(project_id, project_name, log=log,
+                              framing=project_video_settings(project_id)["effects"]
+                              .get("framing", "fit"))
     if not title or not src0.exists():
         return None
     if style is None or recipe is None:
@@ -568,7 +597,12 @@ def render_thumbnail(project_id: int, project_name: str | None,
             subtitle = auto_sub
     if subtitle is None:
         subtitle = _thumbnail_keywords()
-    if config.images_cast_mode(src0.parent) == "scenery":
+    if (project_video_settings(project_id)["source"] == "own"
+            and is_own_cover(project_id, project_name)):
+        # ảnh bìa là khung hình THẬT của video tự quay → AI giữ nguyên ảnh chụp,
+        # chỉ thêm chữ + khung ảnh (không vẽ lại thành tranh).
+        recipe = {**(recipe or {}), "own_footage": True}
+    elif config.images_cast_mode(src0.parent) == "scenery":
         # ảnh bìa chỉ có cảnh vật → prompt thumbnail không nhắc nhân vật/khuôn mặt
         recipe = {**(recipe or {}), "scenery": True}
     final_d = config.final_dir(project_id, project_name)
@@ -665,8 +699,13 @@ def make_thumbnail(project_id: int,
     "pil" → chữ font thật (miễn phí). Không ghép lại video, không đăng."""
     from . import thumbnail_ai
     src0 = config.images_dir(project_id, project_name) / "0.png"
+    if project_video_settings(project_id)["source"] == "own":
+        ensure_cover_from_own(project_id, project_name, log=lambda m: progress_cb(m, 3.0),
+                              framing=project_video_settings(project_id)["effects"]
+                              .get("framing", "fit"))
     if not src0.exists():
-        raise RuntimeError("Chưa có ảnh bìa (ảnh 0) — hãy tạo ảnh trước.")
+        raise RuntimeError("Chưa có ảnh bìa (ảnh 0) — hãy tạo ảnh trước (video tự "
+                           "quay: thêm ít nhất 1 video).")
     engine = engine if engine in ("chatgpt", "ai", "pil") else "chatgpt"
     progress_cb({"chatgpt": "Tạo thumbnail bằng ChatGPT (ảnh + chữ, tài khoản của bạn)…",
                  "ai": "Tạo thumbnail bằng AI (ảnh + chữ qua API)…",
@@ -703,6 +742,8 @@ def run_full_video(project_id: int,
 
     style_key = config.normalize_style(style_key)
     mode = "resume" if mode == "resume" else "restart"
+    if project_video_settings(project_id)["source"] == "own":
+        return _run_own_video(project_id, progress_cb, audio_path, seed, project_name)
     progress_cb("Bắt đầu — tạo ảnh", 1.0)
     step_images(project_id, scaled(1.0, 30.0), topic, mode=mode,
                 project_name=project_name, idea=idea, style_key=style_key)
@@ -715,6 +756,20 @@ def run_full_video(project_id: int,
     result = step_assemble(project_id, scaled(80.0, 100.0),
                            audio_path=audio_path, seed=seed,
                            project_name=project_name)
+    progress_cb("Hoàn thành", 100.0)
+    _maybe_auto_upload(project_id, progress_cb, project_name)
+    return result
+
+
+def _run_own_video(project_id: int, progress_cb: Callable[[str, float], None],
+                   audio_path: Optional[str], seed: Optional[int],
+                   project_name: str | None) -> dict:
+    """Chế độ «video tự quay»: KHÔNG tạo ảnh/clip AI — ảnh bìa lấy từ video tự
+    quay (nếu chưa có), ghép (slow motion RIFE + hiệu ứng) → nháp YouTube."""
+    n = len(list_own_clips(project_id, project_name))
+    progress_cb(f"Nguồn hình = {n} video tự quay — bỏ qua tạo ảnh/clip AI", 2.0)
+    result = step_assemble(project_id, lambda m, p: progress_cb(m, 2.0 + p * 0.98),
+                           audio_path=audio_path, seed=seed, project_name=project_name)
     progress_cb("Hoàn thành", 100.0)
     _maybe_auto_upload(project_id, progress_cb, project_name)
     return result
@@ -735,6 +790,8 @@ def run_video_from_images(project_id: int,
 
     style_key = config.normalize_style(style_key)
     mode = "resume" if clips_mode == "resume" else "restart"
+    if project_video_settings(project_id)["source"] == "own":
+        return _run_own_video(project_id, progress_cb, audio_path, seed, project_name)
     progress_cb(f"Tạo clip video từ ảnh đã có ({clip_engine_label()})", 1.0)
     step_clips(project_id, scaled(1.0, 80.0), mode=mode,
                project_name=project_name, style_key=style_key)
@@ -758,8 +815,8 @@ def _final_up_to_date(project_id: int, project_name: str | None,
     final = config.final_dir(project_id, project_name) / "final.mp4"
     if not final.exists():
         return False
-    clip_dir = config.clips_dir(project_id, project_name)
-    srcs = [clip_dir / f"clip_{i:02d}.mp4" for i in range(config.PARAMS.total_clips)]
+    srcs = [*ai_clip_paths(project_id, project_name),
+            *list_own_clips(project_id, project_name)]
     srcs.append(Path(audio))
     try:
         newest = max(p.stat().st_mtime for p in srcs if p.exists())
@@ -869,6 +926,8 @@ def continue_from_images(project_id: int,
     def scaled(a, b):
         return lambda m, p: progress_cb(m, a + (p / 100.0) * (b - a))
     style_key = config.normalize_style(style_key)
+    if project_video_settings(project_id)["source"] == "own":
+        return _continue_chain(project_id, progress_cb, project_name, 5.0)
     progress_cb("Chạy tiếp: tạo ảnh còn thiếu", 1.0)
     step_images(project_id, scaled(1.0, 25.0), topic, mode="resume",
                 project_name=project_name, idea=idea, style_key=style_key)
@@ -884,6 +943,8 @@ def continue_from_clips(project_id: int,
                         style_key: str | None = None) -> dict:
     """«Tạo tiếp clip thiếu»: clip thiếu → ghép → nháp YouTube → Short."""
     style_key = config.normalize_style(style_key)
+    if project_video_settings(project_id)["source"] == "own":
+        return _continue_chain(project_id, progress_cb, project_name, 5.0)
     progress_cb(f"Chạy tiếp: tạo clip còn thiếu ({clip_engine_label()})", 1.0)
     step_clips(project_id, lambda m, p: progress_cb(m, 1.0 + p * 0.74),
                mode="resume", project_name=project_name, style_key=style_key)
@@ -928,6 +989,153 @@ def _project_intro_mode(project_id: int) -> str:
     finally:
         con.close()
     return config.normalize_intro_mode(row["intro_mode"] if row else None)
+
+
+def project_video_settings(project_id: int) -> dict:
+    """Nguồn hình + fps + hiệu ứng video final của project (mặc định nếu lỗi DB)."""
+    con = _db()
+    row = None
+    try:
+        row = con.execute("SELECT video_source, video_fps, video_effects FROM project "
+                          "WHERE id=?", (project_id,)).fetchone()
+    except Exception:
+        row = None
+    finally:
+        con.close()
+    return {
+        "source": config.normalize_video_source(row["video_source"] if row else None),
+        "fps": config.normalize_video_fps(row["video_fps"] if row else None),
+        "effects": config.normalize_video_effects((row["video_effects"] if row else "") or ""),
+    }
+
+
+def list_own_clips(project_id: int, project_name: str | None = None) -> list[Path]:
+    """Video người dùng tự quay (media/<project>/own_clips/), theo tên file."""
+    d = config.own_clips_dir(project_id, project_name)
+    if not d.is_dir():
+        return []
+    return sorted((p for p in d.iterdir()
+                   if p.is_file() and p.suffix.lower() in config.VIDEO_EXTS
+                   and not p.name.endswith(".part") and p.stat().st_size > 0),
+                  key=lambda p: p.name.lower())
+
+
+def ai_clip_paths(project_id: int, project_name: str | None = None) -> list[Path]:
+    """clip_00.. liên tiếp đang có. Cần đủ PARAMS.total_clips (10); project cũ có
+    nhiều hơn (vd 20 clip) thì dùng HẾT các clip liên tiếp — không bỏ cảnh đã tạo."""
+    clip_dir = config.clips_dir(project_id, project_name)
+    out: list[Path] = []
+    i = 0
+    while (clip_dir / f"clip_{i:02d}.mp4").exists():
+        out.append(clip_dir / f"clip_{i:02d}.mp4")
+        i += 1
+    return out
+
+
+OWN_COVER_META = "_own_cover.json"
+OWN_COVER_VERSION = 2          # 2 = khung hình ĐẦU TIÊN (2026-11-30; v1 = khung 40%)
+_DARK_FRAME_LUMA = 14.0        # khung đầu đen (fade-in) → lấy khung sáng kế tiếp
+_FIRST_FRAME_TRIES = (0.0, 0.5, 1.0, 2.0, 3.0)
+
+
+def _own_cover_sig(src: Path, framing: str) -> dict:
+    st = src.stat()
+    return {"v": OWN_COVER_VERSION, "src": src.name, "size": st.st_size,
+            "mtime": int(st.st_mtime), "framing": framing}
+
+
+def _frame_luma(path: Path) -> float:
+    try:
+        from PIL import Image, ImageStat
+        with Image.open(path) as im:
+            return float(ImageStat.Stat(im.convert("L").resize((64, 36))).mean[0])
+    except Exception:
+        return 255.0
+
+
+def _file_sig(p: Path) -> list:
+    try:
+        st = p.stat()
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return []
+
+
+def _read_own_meta(img_dir: Path) -> dict | None:
+    import json
+    try:
+        return json.loads((img_dir / OWN_COVER_META).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def is_own_cover(project_id: int, project_name: str | None) -> bool:
+    """images/0.png hiện ĐÚNG là khung hình lấy từ video tự quay (không phải ảnh AI
+    vẽ đè sau đó — so chữ ký file đã ghi)."""
+    img_dir = config.images_dir(project_id, project_name)
+    meta = _read_own_meta(img_dir)
+    return bool(meta) and meta.get("cover") == _file_sig(img_dir / "0.png")
+
+
+def ensure_cover_from_own(project_id: int, project_name: str | None,
+                          log=None, framing: str = "fill") -> Optional[str]:
+    """Chế độ «own»: ảnh bìa thumbnail (images/0.png) = khung hình ĐẦU TIÊN của
+    video tự quay đầu tiên (theo tên file) — đúng khung mà video mở ra ngay sau
+    thumbnail, nên intro hoà tan liền mạch. Khung đầu đen (fade-in) → lấy khung
+    sáng kế tiếp (0.5s, 1s, 2s, 3s). Ghi images/_own_cover.json; đổi video đầu /
+    sửa file / đổi khung hình → lấy lại (cache thumbnail AI tự vẽ lại vì ảnh bìa
+    đổi). 0.png cũ không do video tự quay tạo → giữ bản sao _before_own_0.png.bak."""
+    import json
+    import shutil
+    import subprocess
+    img_dir = config.images_dir(project_id, project_name)
+    cover = img_dir / "0.png"
+    meta_p = img_dir / OWN_COVER_META
+    own = list_own_clips(project_id, project_name)
+    if not own:
+        return str(cover) if cover.exists() else None
+    mode = "blur" if framing == "blur" else "fill"
+    want = _own_cover_sig(own[0], mode)
+    have = _read_own_meta(img_dir)
+    is_own = bool(have) and have.get("cover") == _file_sig(cover)
+    if cover.exists() and is_own and {k: v for k, v in have.items() if k != "cover"} == want:
+        return str(cover)
+    img_dir.mkdir(parents=True, exist_ok=True)
+    if cover.exists() and not is_own:
+        bak = img_dir / "_before_own_0.png.bak"
+        if not bak.exists():
+            shutil.copyfile(cover, bak)
+    tmp = img_dir / "_own_cover_tmp.png"
+    chosen = None
+    err = ""
+    for t in _FIRST_FRAME_TRIES:
+        tmp.unlink(missing_ok=True)
+        r = subprocess.run(
+            ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-ss", f"{t:.2f}",
+             "-i", str(own[0]), "-frames:v", "1",
+             "-vf", config.frame_chain(1920, 1080, mode), str(tmp)],
+            capture_output=True, text=True)
+        if r.returncode != 0 or not tmp.exists():
+            err = (r.stderr or "").strip()[-200:]
+            if t > 0:
+                break            # video quá ngắn — giữ khung tốt nhất đã có
+            continue
+        luma = _frame_luma(tmp)
+        if chosen is None or luma >= _DARK_FRAME_LUMA:
+            tmp.replace(cover)
+            chosen = t
+        if luma >= _DARK_FRAME_LUMA:
+            break
+    tmp.unlink(missing_ok=True)
+    if chosen is None:
+        if log:
+            log(f"Không lấy được ảnh bìa từ {own[0].name}: {err}")
+        return str(cover) if cover.exists() else None
+    meta_p.write_text(json.dumps({**want, "cover": _file_sig(cover)}), encoding="utf-8")
+    if log:
+        where = "khung hình đầu tiên" if chosen == 0 else f"khung sáng đầu tiên ({chosen:g}s)"
+        log(f"Ảnh nền thumbnail = {where} của video tự quay «{own[0].name}»")
+    return str(cover)
 
 
 def match_channel(rows: list[dict], instrument: str, music_style: str) -> dict | None:

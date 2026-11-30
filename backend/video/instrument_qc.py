@@ -69,9 +69,14 @@ LEAD_FAMILIES: dict[str, tuple[str, ...]] = {
     "piano": ("piano",), "kalimba": ("mallet", "plucked", "bells"),
     "handpan": ("mallet", "bells"), "singing_bowls": ("bells",),
     "music_box": ("mallet", "bells"),
+    "saxophone": ("reeds_brass",), "clarinet": ("reeds_brass",),
+    "vibraphone": ("mallet",),
 }
 # Họ được phép theo thể loại (không tính là lẫn): lofi có trống nhẹ.
-GENRE_ALLOWED: dict[str, tuple[str, ...]] = {"lofi": ("drums",)}
+GENRE_ALLOWED: dict[str, tuple[str, ...]] = {"lofi": ("drums",), "cafe": ("drums",)}
+# Nhãn AudioSet bỏ qua theo thể loại: cafe CÓ contrabass đi bè (genre yêu cầu) —
+# không tính "Double bass" là dàn dây lẫn vào (cello/violin vẫn bị bắt).
+GENRE_IGNORE_LABELS: dict[str, tuple[str, ...]] = {"cafe": ("Double bass",)}
 
 
 def lead_families(instrument: str) -> tuple[str, ...]:
@@ -157,11 +162,12 @@ def window_probs(path: Path):
     return np.concatenate(out, axis=0)
 
 
-def family_matrix(probs) -> dict:
+def family_matrix(probs, ignore: tuple[str, ...] = ()) -> dict:
     import numpy as np
     idx = _label_index()
-    return {fam: np.max(probs[:, [idx[n] for n in names if n in idx]], axis=1)
-            for fam, names in FAMILIES.items()}
+    return {fam: np.max(probs[:, cols], axis=1)
+            for fam, names in FAMILIES.items()
+            if (cols := [idx[n] for n in names if n in idx and n not in ignore])}
 
 
 def analyze(path: str | Path, instrument: str = "", music_style: str = "") -> dict:
@@ -171,9 +177,9 @@ def analyze(path: str | Path, instrument: str = "", music_style: str = "") -> di
     import numpy as np
     path = Path(path)
     probs = window_probs(path)
-    fam = family_matrix(probs)
     leads = lead_families(instrument)
     genre = music_spec.find_genre(music_style)["key"] if music_style else ""
+    fam = family_matrix(probs, GENRE_IGNORE_LABELS.get(genre, ()))
     allowed = set(leads) | set(GENRE_ALLOWED.get(genre, ())) | {"vocals"}
     n = probs.shape[0]
     lead_curve = (np.max(np.stack([fam[f] for f in leads]), axis=0) if leads

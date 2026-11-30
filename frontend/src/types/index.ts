@@ -21,6 +21,32 @@ export interface Project {
   effective_channel_name?: string;
   intro_mode?: IntroMode;   // intro 00:00: "thumbnail" (mặc định) | "font"
   cast_mode?: CastMode;     // "character_pet" (mặc định) | "scenery" (chỉ cảnh vật)
+  video_source?: VideoSource;   // "ai" (mặc định) | "own" (video tự quay) | "mixed"
+  video_fps?: VideoFps;         // 120 (mặc định) | 60
+  video_effects?: VideoEffects; // hiệu ứng video final
+  own_clip_count?: number;      // số video tự quay đã tải lên
+}
+
+// Nguồn hình video final: clip AI (mặc định) | video tự quay | trộn cả hai.
+export type VideoSource = "ai" | "own" | "mixed";
+export type VideoFps = 60 | 120;
+// Video không đúng 16:9: vừa khung (viền đen) | lấp đầy (cắt) | nền mờ phía sau.
+export type VideoFraming = "fit" | "fill" | "blur";
+export interface VideoEffects {
+  grade: string;          // "look" = theo phong cách kênh | none | warm | golden | cool | film | dreamy | vivid | bw
+  transition: string;     // "look" | softfade | dissolve | fadeblack | fadewhite | fadegrays | hblur
+  blend_seconds: number;  // 0 = theo phong cách kênh | 4.5 | 6 | 8
+  vignette: boolean;
+  grain: boolean;
+  letterbox: boolean;
+  slowmo: boolean;        // slow motion 0.7x nội suy RIFE
+  shuffle: boolean;       // xáo thứ tự clip trong vòng lặp
+  framing: VideoFraming;
+}
+export interface OwnClip {
+  name: string;
+  size: number;
+  duration: number | null;
 }
 
 // Intro: ảnh thumbnail động mở đầu từ 00:00 (mặc định) hoặc chữ font có sẵn.
@@ -43,6 +69,8 @@ export interface BatchCreate {
   intro_mode?: IntroMode;
   cast_mode?: CastMode;
   audio_only?: boolean;     // true = AUTO AUDIO: Suno → Mix rồi dừng (không video/YouTube)
+  video_fps?: VideoFps;
+  video_effects?: VideoEffects;
 }
 
 export interface InstrumentOption {
@@ -258,6 +286,9 @@ export interface ProjectCreate {
   channel_id?: number | null; // kênh YouTube đăng nháp (null = tự chọn theo nhạc cụ)
   intro_mode?: IntroMode;
   cast_mode?: CastMode;
+  video_source?: VideoSource;
+  video_fps?: VideoFps;
+  video_effects?: VideoEffects;
 }
 
 export interface ProjectUpdate {
@@ -276,6 +307,9 @@ export interface ProjectUpdate {
   channel_id?: number | null;
   intro_mode?: IntroMode;
   cast_mode?: CastMode;
+  video_source?: VideoSource;
+  video_fps?: VideoFps;
+  video_effects?: VideoEffects;
 }
 
 export interface MixCreate {
@@ -385,6 +419,10 @@ export interface VideoStatus {
   audio_duration?: number | null;
   job?:           VideoJobInfo | null;
   params:         VideoParamsInfo;
+  video_source?:  VideoSource;
+  video_fps?:     VideoFps;
+  video_effects?: VideoEffects;
+  own_clips?:     OwnClip[];
   // Trạng thái phiên "Tạo video thủ công" (null = chưa chạy lần nào).
   manual?: {
     active: boolean; phase: string; current: number | null; prompt: string;
@@ -507,6 +545,9 @@ export interface SunoStartBody {
   auto_continue_workflow?:         boolean;
   // true = AUTO AUDIO (Suno → Mix, dừng ở Audio); false/bỏ trống = FULL AUTO.
   audio_only?:                     boolean;
+  // Thanh trượt Suno do AI Music Producer đề xuất (đã kẹp trong khoảng an toàn).
+  weirdness?:                      number;
+  style_influence?:                number;
 }
 
 // Kết quả AI viết Styles từ ý tưởng (POST /suno/generate-styles).
@@ -532,6 +573,11 @@ export interface SunoGenerateStylesResponse {
   exclusions: string;
   note:       string | null;
   channel:    SunoChannelMatch;
+  // AI Music Producer: thanh trượt đề xuất + nguồn trả lời (ChatGPT web / API).
+  suno_params?: { weirdness?: number; style_influence?: number };
+  engine?:      'chatgpt_web' | 'api';
+  analysis?:    { theme?: string; listening_context?: string;
+                  emotional_arc?: string; arrangement_strategy?: string };
 }
 
 // ── Rà soát track lẻ + tạo lại Suno + vá mix ──

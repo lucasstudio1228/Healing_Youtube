@@ -195,6 +195,70 @@ LAYOUT_PLACEMENT = {
                "slightly darker area, centred horizontally"),
 }
 
+# Video TỰ QUAY (2026-11-30): ảnh nền là khung hình THẬT → AI giữ ảnh chụp, chỉ
+# thêm chữ + 1 kiểu khung ảnh. Mỗi video 1 kiểu khung (theo tiêu đề) → kênh
+# không lặp một khuôn.
+OWN_FRAMES = {
+    "gallery_mat": (
+        "a gallery-print frame: the photo sits as a slightly inset print with a thin "
+        "warm-white mat border and a soft realistic drop shadow, over a softly blurred, "
+        "slightly darkened extension of the same photo filling the rest of the canvas"),
+    "fine_double_line": (
+        "a refined double-line border inset about 3% from every edge, in a soft "
+        "cream or light-gold tone sampled from the highlights of the photo, with small "
+        "elegant corner ornaments; the photo stays full-bleed inside the border"),
+    "frosted_panel": (
+        "a cinematic frosted-glass panel: a soft translucent blurred-glass band with "
+        "rounded corners behind the text on the title side, edged by a single hairline "
+        "light-gold line, plus a very subtle vignette on the photo"),
+    "rounded_inset": (
+        "a modern rounded inset frame: the photo inside a softly rounded rectangle "
+        "with a thin luminous edge and gentle outer glow, set on a darkened, blurred "
+        "copy of the same photo"),
+    "film_border": (
+        "a premium film-photo border: a thin clean dark border like a medium-format "
+        "film print, with a faint warm light-leak glow in one corner; tasteful and "
+        "minimal, no fake film text or numbers"),
+}
+
+
+def own_frame_key(title: str, recipe: dict | None = None) -> str:
+    rec = recipe or {}
+    if rec.get("own_frame") in OWN_FRAMES:
+        return rec["own_frame"]
+    keys = sorted(OWN_FRAMES)
+    h = int(hashlib.sha1((title or "").strip().lower().encode("utf-8")).hexdigest(), 16)
+    return keys[h % len(keys)]
+
+
+def _own_footage_lines(layout: str, frame_key: str) -> list[str]:
+    side = {"left": "the left side", "right": "the right side", "top": "the top",
+            "bottom": "the bottom"}.get(layout, "the left side")
+    return [
+        "Design a finished, premium YouTube thumbnail (wide 16:9 landscape) for a "
+        "relaxing healing music video, built from the creator's OWN camera footage.",
+        "The attached image is a REAL photograph: the very first frame of the video. "
+        "Keep it a real photograph - do NOT repaint, redraw, re-imagine or stylise it, "
+        "and never turn it into an illustration, painting, anime or 3D render. Keep "
+        "every real subject, texture, light direction and the composition exactly as "
+        "in the photo; do not change any faces. Do not add any people, animals, objects "
+        "or scenery that are not in the photo.",
+        "Allowed photographic finishing only: gentle exposure, contrast, clarity and "
+        "colour grading so the image pops on a small phone screen while still looking "
+        "natural.",
+        f"PHOTO FRAME: add {OWN_FRAMES[frame_key]}. The frame must look tasteful, "
+        "premium and hand-designed (never cheap clip-art or a busy pattern) and must "
+        "not hide the main subject of the photo.",
+        "Audience: the most demanding YouTube viewers - the result must look like the "
+        "work of a top professional thumbnail designer: clean, uncluttered, one clear "
+        "focal point, calm and inviting, instantly readable even at 160 pixels wide.",
+        f"Text placement: prefer {side}, but put the text where the photo is calmest "
+        "(sky, wall, water, soft background) and never over the main subject; if the "
+        "background behind the text is busy, add a soft translucent dark or light "
+        "gradient or panel behind the text so it stays perfectly legible.",
+    ]
+
+
 TREATMENT_TEXT = {
     "gold3d": ("bold 3D extruded lettering: the letter face has a vertical gradient "
                "from {face_top} to {face_bottom}, a deep {extrude} extrusion, a crisp "
@@ -326,17 +390,28 @@ def build_prompt(title: str, subtitle: str, recipe: dict | None, *,
     no_add = ("Do not add any people, animals or new objects" if scenery
               else "Do not add new characters or objects")
 
-    lines = [
-        "Design a finished YouTube thumbnail (wide 16:9 landscape) for a relaxing "
-        "meditation and healing music video.",
-        f"Use the attached image as the base artwork: keep its {keep}. You may boost "
-        "contrast, light and colour so it reads well at small mobile size. " + no_add
-        + ("." if locked or not design else
-           "; small graphic accents asked for by the THUMBNAIL STYLE are fine."),
-        f"Overall look: {lk['signature']}.",
-        "Add exactly these text elements and nothing else:",
-        f'1. TITLE (large, the dominant element): "{title_txt}"',
-    ]
+    own = bool(rec.get("own_footage"))
+    if own:
+        lines = _own_footage_lines(layout, own_frame_key(title, rec)) + [
+            # KHÔNG đưa signature của look (vd «hand-painted») — dễ khiến model vẽ
+            # lại ảnh thật thành tranh.
+            "Colour mood for text and frame: harmonise with the real colours and light "
+            "of the photo (sample accent colours from it).",
+            "Add exactly these text elements and nothing else:",
+            f'1. TITLE (large, the dominant element): "{title_txt}"',
+        ]
+    else:
+        lines = [
+            "Design a finished YouTube thumbnail (wide 16:9 landscape) for a relaxing "
+            "meditation and healing music video.",
+            f"Use the attached image as the base artwork: keep its {keep}. You may boost "
+            "contrast, light and colour so it reads well at small mobile size. " + no_add
+            + ("." if locked or not design else
+               "; small graphic accents asked for by the THUMBNAIL STYLE are fine."),
+            f"Overall look: {lk['signature']}.",
+            "Add exactly these text elements and nothing else:",
+            f'1. TITLE (large, the dominant element): "{title_txt}"',
+        ]
     if subtitle.strip():
         lines.append(f'2. SUBTITLE (much smaller, a single line under the title): '
                      f'"{subtitle.strip()}"')
@@ -344,9 +419,11 @@ def build_prompt(title: str, subtitle: str, recipe: dict | None, *,
         "Spell every word exactly as written, letter for letter, with the same "
         "capitalisation and punctuation. No other words, letters, numbers, logos, "
         "watermarks or signatures anywhere in the image.",
-        f"{LAYOUT_PLACEMENT.get(layout, LAYOUT_PLACEMENT['left'])}; do not cover the "
-        + ("focal landmark of the scene." if scenery else "characters' faces."),
     ]
+    if not own:
+        lines.append(
+            f"{LAYOUT_PLACEMENT.get(layout, LAYOUT_PLACEMENT['left'])}; do not cover the "
+            + ("focal landmark of the scene." if scenery else "characters' faces."))
     if locked:
         lines += _locked_typography(rec)
     else:
@@ -359,7 +436,11 @@ def build_prompt(title: str, subtitle: str, recipe: dict | None, *,
         if subtitle.strip():
             lines.append("Subtitle lettering: a smaller, lighter companion style that "
                          "matches the title lettering, still very easy to read.")
-        if design:
+        if design and own:
+            lines.append(f"THUMBNAIL STYLE for this video: {design}. Apply it only to "
+                         "the lettering, the frame and a gentle colour grade - the "
+                         "photograph itself stays a real, unaltered photo.")
+        elif design:
             lines.append(f"THUMBNAIL STYLE for this video: {design}. Apply it as the "
                          "finishing touch (light, colour grade, subtle graphic accents) "
                          "while the scene"
@@ -371,7 +452,8 @@ def build_prompt(title: str, subtitle: str, recipe: dict | None, *,
                  "bottom-right corner where YouTube shows the video length.")
     if not native_wide:
         lines.append("The final image will be cropped to 16:9: keep all text and "
-                     + ("the focal landmark" if scenery else "faces")
+                     + ("the main subject" if own else
+                        "the focal landmark" if scenery else "faces")
                      + " within the middle 75% of the image height.")
     if retry_note:
         lines.append(retry_note)
@@ -740,6 +822,8 @@ def cache_key(title: str, subtitle: str, recipe: dict | None, model: str,
                                               "seal", "ai_lettering", "ai_design")}}
     if rec.get("scenery"):          # chỉ thêm khi bật → khoá cũ không đổi
         sig["scenery"] = True
+    if rec.get("own_footage"):      # video tự quay: ảnh thật + khung ảnh
+        sig["own_footage"] = own_frame_key(title, rec)
     return hashlib.sha1(json.dumps(sig, sort_keys=True, default=str).encode()).hexdigest()
 
 

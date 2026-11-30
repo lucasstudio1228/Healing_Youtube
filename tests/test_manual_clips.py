@@ -18,10 +18,11 @@ def _sig(d: dict) -> str:
 
 
 class TwentyClipTests(unittest.TestCase):
-    def test_default_is_twenty_clips(self):
-        self.assertEqual(config.PARAMS.total_clips, 20)
+    def test_default_is_ten_clips(self):
+        # 2026-11-29: hạ 20 → 10 clip/video (slow motion RIFE 0.7x 120fps).
+        self.assertEqual(config.PARAMS.total_clips, 10)
         plan = config.generate_ingredient_plan(config.PARAMS.total_clips)
-        self.assertEqual(len(plan), 20)
+        self.assertEqual(len(plan), 10)
         self.assertIn(config.IMG_THUMBNAIL, plan[0])
         self.assertTrue(all(config.IMG_THUMBNAIL not in ings for ings in plan[1:]))
 
@@ -136,9 +137,9 @@ class ReadManifestTrimTests(unittest.TestCase):
                 data = {"scene_count": 40, "motions": {str(i): f"s{i}" for i in range(40)}}
                 (img / "prompts.json").write_text(json.dumps(data), encoding="utf-8")
                 out = workflow.read_manifest(5, "R")
-                self.assertEqual(len(out["motions"]), 20)
+                self.assertEqual(len(out["motions"]), 10)
                 disk = json.loads((img / "prompts.json").read_text(encoding="utf-8"))
-                self.assertEqual(len(disk["motions"]), 20)
+                self.assertEqual(len(disk["motions"]), 10)
                 bak = json.loads((img / "prompts.40scenes.bak.json").read_text(encoding="utf-8"))
                 self.assertEqual(len(bak["motions"]), 40)
 
@@ -213,7 +214,7 @@ class ManualModeTests(unittest.TestCase):
         (clips / "clip_03.mp4").write_bytes(b"0" * 20_000)
         items = fd.clip_prompt_list(1, "P", "2d")
         self.assertEqual(len(items), config.PARAMS.total_clips)
-        self.assertEqual([it["index"] for it in items], list(range(20)))
+        self.assertEqual([it["index"] for it in items], list(range(10)))
         self.assertIn(config.IMG_THUMBNAIL, items[0]["ingredients"])
         self.assertIn(config.INTRO_MOTION_PROMPT.strip()[:40], items[0]["prompt"])
         self.assertIn("Scene number 5 by the river.", items[5]["prompt"])

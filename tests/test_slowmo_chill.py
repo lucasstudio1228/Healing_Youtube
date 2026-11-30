@@ -29,7 +29,8 @@ class ChillFinishTests(unittest.TestCase):
         self.assertEqual(out["blend_seconds"], config.MIN_BLEND_SECONDS)
         self.assertEqual(out["grade"], "eq=gamma=1.02")
         slower = config.chill_finish({"slow_speed": 0.5, "blend_seconds": 6.0})
-        self.assertEqual((slower["slow_speed"], slower["blend_seconds"]), (0.5, 6.0))
+        # 2026-11-29: tốc độ CỐ ĐỊNH 0.7x (người dùng chốt), không theo look.
+        self.assertEqual((slower["slow_speed"], slower["blend_seconds"]), (0.7, 6.0))
 
     def test_every_look_is_slow_and_soft(self):
         for key in LOOKS:
@@ -91,8 +92,8 @@ class SlowmoClipsTests(unittest.TestCase):
     def test_interpolation_failure_falls_back_to_frame_repeat(self):
         real = A._slowmo_cmd
 
-        def broken(src, dst, speed, fps, w, h, interpolate):
-            cmd = real(src, dst, speed, fps, w, h, interpolate)
+        def broken(src, dst, speed, fps, w, h, interpolate, framing="fit"):
+            cmd = real(src, dst, speed, fps, w, h, interpolate, framing)
             if interpolate:
                 cmd[cmd.index("-vf") + 1] += ",nosuchfilter"
             return cmd

@@ -1,0 +1,450 @@
+"""Tự cập nhật Mashup Music Tool từ GitHub (nhánh phát hành ``main``).
+
+Chạy bởi MashupMusicTool.exe mỗi lần mở (trước khi bật backend), bởi start.bat,
+hoặc nút «Cập nhật» trong Cài đặt. File này nằm TRONG repo nên chính nó cũng
+được cập nhật; bước sau khi kéo code (pip…) do bản MỚI chạy (``--post``).
+
+An toàn:
+  * Chỉ fast-forward (git merge --ff-only) — KHÔNG bao giờ reset/xoá thay đổi
+    của người dùng. Có file code sửa tay, có commit riêng, hoặc đang ở nhánh
+    khác ``main`` (máy phát triển) → bỏ qua, chỉ báo.
+  * data/, media/, .env, profile trình duyệt… nằm trong .gitignore → không đụng.
+  * MashupMusicTool.exe đang chạy bị Windows khoá ghi nhưng ĐỔI TÊN được →
+    chuyển bản cũ vào data/_old_exe/ rồi mới kéo bản mới.
+  * Không mạng / không có Git → bỏ qua trong vài giây, tool vẫn mở bình thường.
+
+Dòng lệnh:
+  python updater.py --status [--fetch]   in trạng thái (JSON)
+  python updater.py --auto               cập nhật nếu bật tự động (JSON lines)
+  python updater.py --apply              cập nhật ngay (JSON lines)
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Callable
+
+REPO_URL = "https://github.com/lucasstudio1228/Mashup-Music-Tool.git"
+RELEASE_BRANCH = "main"
+EXE_NAME = "MashupMusicTool.exe"
+# File SINH RA (build) — sửa cục bộ không tính là «sửa tay», được thay khi cập nhật.
+GENERATED = (EXE_NAME,)
+FETCH_TIMEOUT = 45
+CREATE_NO_WINDOW = 0x08000000
+
+ROOT = Path(__file__).resolve().parent
+
+
+def _data(root: Path) -> Path:
+    return root / "data"
+
+
+def settings_path(root: Path = ROOT) -> Path:
+    return _data(root) / "update_settings.json"
+
+
+def load_settings(root: Path = ROOT) -> dict:
+    try:
+        s = json.loads(settings_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        s = {}
+    return {"auto": bool(s.get("auto", True))}
+
+
+def save_settings(root: Path = ROOT, **kw) -> dict:
+    s = {**load_settings(root), **kw}
+    p = settings_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+    return s
+
+
+def auto_enabled(root: Path = ROOT) -> bool:
+    if os.environ.get("MM_NO_AUTO_UPDATE", "").strip() in ("1", "true", "yes"):
+        return False
+    return load_settings(root)["auto"]
+
+
+# ── git ─────────────────────────────────────────────────────────────────────
+def git_path() -> str | None:
+    return shutil.which("git")
+
+
+def git(root: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never",
+               LC_ALL="C")
+    return subprocess.run(
+        ["git", "-c", "core.quotepath=off", *args], cwd=str(root),
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, env=env,
+        creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+
+
+def _out(root: Path, *args: str, timeout: float = 60) -> str:
+    r = git(root, *args, timeout=timeout)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _remote_ref() -> str:
+    return f"refs/remotes/origin/{RELEASE_BRANCH}"
+
+
+def fetch(root: Path) -> str | None:
+    """Kéo thông tin bản mới. Trả lỗi (chuỗi) hoặc None nếu OK."""
+    try:
+        r = git(root, "fetch", "--quiet", "--no-tags", "origin",
+                f"+refs/heads/{RELEASE_BRANCH}:{_remote_ref()}", timeout=FETCH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "hết thời gian kết nối GitHub"
+    if r.returncode != 0:
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        return lines[-1] if lines else "git fetch lỗi"
+    return None
+
+
+def _dirty(root: Path) -> list[str]:
+    """File code đã sửa tay (bỏ file chưa theo dõi + file sinh ra)."""
+    r = git(root, "status", "--porcelain", "-z", "--untracked-files=no")
+    if r.returncode != 0:
+        return []
+    parts = r.stdout.split("\0")
+    paths, i = [], 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, p = entry[:2], entry[3:]
+        if "R" in code or "C" in code:     # đổi tên: mục kế là tên cũ
+            i += 1
+        if p not in GENERATED:
+            paths.append(p)
+    return paths
+
+
+def _commit_info(root: Path, ref: str) -> dict:
+    out = _out(root, "log", "-1", "--format=%H%x1f%cI%x1f%s", ref)
+    if not out:
+        return {}
+    sha, date, subject = (out.split("\x1f") + ["", "", ""])[:3]
+    return {"sha": sha, "short": sha[:7], "date": date, "subject": subject}
+
+
+def status(root: Path = ROOT, do_fetch: bool = False) -> dict:
+    """Trạng thái cập nhật (chỉ đọc; do_fetch=True thì hỏi GitHub)."""
+    st: dict = {"auto": auto_enabled(root), "branch_release": RELEASE_BRANCH,
+                "can_update": False, "behind": 0, "ahead": 0, "dirty": [],
+                "fetch_error": None, "notes": []}
+    if not git_path():
+        st.update(mode="nogit", reason="Máy chưa cài Git — không tự cập nhật được "
+                  "(cài: winget install Git.Git rồi mở lại tool).")
+        return st
+    if not (root / ".git").exists():
+        st.update(mode="zip", reason="Tool cài từ file ZIP (không có .git) — lần "
+                  "cập nhật đầu sẽ chuyển sang Git rồi tải toàn bộ code mới.")
+        if do_fetch:
+            st["can_update"] = True
+        return st
+    st["mode"] = "git"
+    st["current"] = _commit_info(root, "HEAD")
+    st["branch"] = _out(root, "rev-parse", "--abbrev-ref", "HEAD")
+    if do_fetch:
+        st["fetch_error"] = fetch(root)
+    remote = _commit_info(root, _remote_ref())
+    st["latest"] = remote
+    if remote and st["current"]:
+        st["behind"] = int(_out(root, "rev-list", "--count", f"HEAD..{_remote_ref()}") or 0)
+        st["ahead"] = int(_out(root, "rev-list", "--count", f"{_remote_ref()}..HEAD") or 0)
+        if st["behind"]:
+            st["notes"] = _out(root, "log", "--format=%s", "-n", "15",
+                               f"HEAD..{_remote_ref()}").splitlines()
+    st["dirty"] = _dirty(root)
+
+    if st["branch"] != RELEASE_BRANCH:
+        st["reason"] = (f"Đang ở nhánh «{st['branch']}» (máy phát triển) — chỉ tự "
+                        f"cập nhật trên nhánh {RELEASE_BRANCH}.")
+    elif st["fetch_error"]:
+        st["reason"] = f"Không kiểm tra được bản mới: {st['fetch_error']}"
+    elif not remote:
+        st["reason"] = "Chưa có thông tin bản mới (bấm Kiểm tra)."
+    elif st["ahead"]:
+        st["reason"] = (f"Có {st['ahead']} commit riêng chưa có trên GitHub — "
+                        "không tự cập nhật để khỏi mất thay đổi.")
+    elif st["dirty"]:
+        st["reason"] = ("Có file code đã sửa tay: " + ", ".join(st["dirty"][:5])
+                        + (" …" if len(st["dirty"]) > 5 else "")
+                        + " — không tự cập nhật để khỏi ghi đè.")
+    elif not st["behind"]:
+        st["reason"] = "Đang dùng bản mới nhất."
+    else:
+        st["can_update"] = True
+        st["reason"] = f"Có bản mới ({st['behind']} thay đổi)."
+    return st
+
+
+# ── exe đang chạy ───────────────────────────────────────────────────────────
+def _old_exe_dir(root: Path) -> Path:
+    return _data(root) / "_old_exe"
+
+
+def move_running_exe(root: Path) -> Path | None:
+    """Đổi tên exe (đang chạy cũng được) sang data/_old_exe/ để git ghi bản mới."""
+    exe = root / EXE_NAME
+    if not exe.exists():
+        return None
+    d = _old_exe_dir(root)
+    d.mkdir(parents=True, exist_ok=True)
+    dst = d / f"MashupMusicTool-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.exe"
+    exe.replace(dst)
+    return dst
+
+
+def cleanup_old_exes(root: Path = ROOT) -> int:
+    n = 0
+    for p in _old_exe_dir(root).glob("*.exe"):
+        try:
+            p.unlink()
+            n += 1
+        except OSError:            # bản đang chạy → để lần sau
+            pass
+    return n
+
+
+# ── khoá chống 2 lần cập nhật cùng lúc ──────────────────────────────────────
+class _Lock:
+    def __init__(self, root: Path):
+        self.path = _data(root) / "_update.lock"
+        self.ok = False
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if self.path.exists() and time.time() - self.path.stat().st_mtime > 1800:
+                self.path.unlink()             # khoá mồ côi > 30'
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            self.ok = True
+        except OSError:
+            self.ok = False
+        return self
+
+    def __exit__(self, *exc):
+        if self.ok:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+
+# ── cập nhật ────────────────────────────────────────────────────────────────
+Log = Callable[[str], None]
+
+
+def _file_hash(p: Path) -> str:
+    try:
+        return hashlib.sha1(p.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _adopt_zip_install(root: Path, log: Log) -> dict:
+    """Bản ZIP (không .git): khởi tạo git, lấy main, đưa mọi file code về bản mới.
+    data/, media/, .env… (gitignore) không bị đụng."""
+    log("Bản ZIP → khởi tạo Git để tự cập nhật…")
+    for args in (("init", "--quiet"), ("symbolic-ref", "HEAD", f"refs/heads/{RELEASE_BRANCH}"),
+                 ("remote", "add", "origin", REPO_URL)):
+        r = git(root, *args)
+        if r.returncode != 0 and args[0] != "remote":
+            return {"updated": False, "error": r.stderr.strip() or "git init lỗi"}
+    log("Đang tải code mới từ GitHub…")
+    err = fetch(root)
+    if err:
+        return {"updated": False, "error": err}
+    git(root, "reset", "--quiet", "--mixed", _remote_ref())
+    git(root, "branch", f"--set-upstream-to=origin/{RELEASE_BRANCH}", RELEASE_BRANCH)
+    changed = _dirty(root)
+    if git(root, "diff", "--quiet", "--", EXE_NAME).returncode:
+        changed.append(EXE_NAME)
+    if EXE_NAME in changed:
+        move_running_exe(root)
+    r = git(root, "checkout", "--", ".")
+    if r.returncode != 0:
+        return {"updated": False, "error": r.stderr.strip()}
+    return {"updated": True, "from": None, "to": _commit_info(root, "HEAD"),
+            "exe_updated": EXE_NAME in changed, "changed": len(changed)}
+
+
+def apply_update(root: Path = ROOT, log: Log = print, run_post: bool = True) -> dict:
+    """Kéo bản mới nếu an toàn. Không bao giờ ghi đè thay đổi của người dùng."""
+    with _Lock(root) as lock:
+        if not lock.ok:
+            return {"updated": False, "skipped": "Đang có lượt cập nhật khác."}
+        if not git_path():
+            return {"updated": False, "skipped": status(root)["reason"]}
+        if not (root / ".git").exists():
+            res = _adopt_zip_install(root, log)
+            if res.get("updated"):
+                if run_post:
+                    res["post"] = run_post_steps(root, None, log)
+                else:
+                    save_pending_post(root, None)
+            return res
+        log("Đang kiểm tra bản mới trên GitHub…")
+        st = status(root, do_fetch=True)
+        if not st["can_update"]:
+            return {"updated": False, "skipped": st.get("reason"), "status": st}
+        old = st["current"]["sha"]
+        changed = _out(root, "diff", "--name-only", "HEAD", _remote_ref()).splitlines()
+        exe_changed = EXE_NAME in changed
+        moved = None
+        if exe_changed:
+            moved = move_running_exe(root)
+            git(root, "checkout", "HEAD", "--", EXE_NAME)   # bản HEAD, không bị khoá
+        log(f"Đang cập nhật {st['behind']} thay đổi…")
+        r = git(root, "merge", "--ff-only", "--quiet", _remote_ref(), timeout=180)
+        if r.returncode != 0:
+            return {"updated": False, "error": (r.stderr or r.stdout).strip(),
+                    "old_exe": str(moved) if moved else None}
+        res = {"updated": True, "from": st["current"], "to": _commit_info(root, "HEAD"),
+               "count": st["behind"], "notes": st["notes"], "exe_updated": exe_changed,
+               "changed": len(changed)}
+        if run_post:
+            res["post"] = run_post_steps(root, old, log)
+        else:
+            save_pending_post(root, old)
+        return res
+
+
+def run_post_steps(root: Path, old_sha: str | None, log: Log) -> dict:
+    """Chạy bước sau cập nhật bằng updater.py MỚI (code mới quyết định cần làm gì)."""
+    cmd = [sys.executable, str(root / "updater.py"), "--post", old_sha or "-"]
+    try:
+        r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=1800,
+                           creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "bước sau cập nhật quá 30 phút"}
+    for line in r.stdout.splitlines():
+        try:
+            msg = json.loads(line).get("msg")
+        except ValueError:
+            msg = None
+        if msg:
+            log(msg)
+    return {"ok": r.returncode == 0, "error": r.stderr.strip()[-800:] if r.returncode else None}
+
+
+def post_steps(root: Path, old_sha: str | None, log: Log) -> int:
+    """Sau khi kéo code: cài thư viện mới nếu requirements.txt đổi."""
+    if old_sha and old_sha != "-":
+        changed = _out(root, "diff", "--name-only", old_sha, "HEAD").splitlines()
+    else:
+        changed = ["requirements.txt"]               # bản ZIP → cài lại cho chắc
+    rc = 0
+    if "requirements.txt" in changed:
+        log("Cài thư viện mới (requirements.txt đổi) — có thể mất vài phút…")
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q",
+                            "--disable-pip-version-check", "-r", "requirements.txt"],
+                           cwd=str(root), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace",
+                           creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+        if r.returncode != 0:
+            log("pip lỗi: " + (r.stderr or r.stdout).strip()[-300:])
+            rc = 1
+        diff = _out(root, "diff", old_sha, "HEAD", "--", "requirements.txt") \
+            if old_sha and old_sha != "-" else ""
+        if "playwright" in diff.lower():
+            log("Cập nhật trình duyệt Chromium cho Playwright…")
+            subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
+                           cwd=str(root), capture_output=True,
+                           creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+    return rc
+
+
+def _pending_path(root: Path) -> Path:
+    return _data(root) / "_update_post_pending.json"
+
+
+def save_pending_post(root: Path, old_sha: str | None) -> None:
+    """Cập nhật lúc backend đang chạy → pip để lần mở sau (file .pyd đang bị khoá)."""
+    p = _pending_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        prev = json.loads(p.read_text(encoding="utf-8")).get("old")
+    except (OSError, ValueError):
+        prev = None
+    p.write_text(json.dumps({"old": prev or old_sha or "-"}), encoding="utf-8")
+
+
+def run_pending_post(root: Path, log: Log) -> dict | None:
+    p = _pending_path(root)
+    if not p.exists():
+        return None
+    try:
+        old = json.loads(p.read_text(encoding="utf-8")).get("old")
+    except (OSError, ValueError):
+        old = "-"
+    res = run_post_steps(root, old, log)
+    if res.get("ok"):
+        p.unlink(missing_ok=True)
+    return res
+
+
+_TEXT = {"on": False}
+
+
+def _emit(obj: dict) -> None:
+    if not _TEXT["on"]:
+        print(json.dumps(obj, ensure_ascii=False), flush=True)
+        return
+    if obj.get("msg"):
+        print(f"[update] {obj['msg']}", flush=True)
+    res = obj.get("result")
+    if isinstance(res, dict):
+        if res.get("updated"):
+            print(f"[update] Đã cập nhật lên bản {(res.get('to') or {}).get('short', '')}.",
+                  flush=True)
+        else:
+            print(f"[update] {res.get('skipped') or res.get('error') or 'Không cập nhật.'}",
+                  flush=True)
+
+
+def main(argv: list[str]) -> int:
+    root = ROOT
+    _TEXT["on"] = "--text" in argv
+    if "--post" in argv:
+        i = argv.index("--post")
+        old = argv[i + 1] if i + 1 < len(argv) else None
+        return post_steps(root, old, lambda m: _emit({"msg": m}))
+    if "--status" in argv:
+        _emit(status(root, do_fetch="--fetch" in argv))
+        return 0
+    if "--auto" in argv or "--apply" in argv:
+        cleanup_old_exes(root)
+        try:
+            run_pending_post(root, lambda m: _emit({"msg": m}))
+        except Exception:                      # noqa: BLE001
+            pass
+        if "--auto" in argv and not auto_enabled(root):
+            _emit({"result": {"updated": False, "skipped": "Tự cập nhật đang tắt."}})
+            return 0
+        try:
+            res = apply_update(root, log=lambda m: _emit({"msg": m}))
+        except Exception as e:                 # noqa: BLE001 — không bao giờ chặn mở tool
+            res = {"updated": False, "error": f"{type(e).__name__}: {e}"}
+        _emit({"result": res})
+        return 0
+    print(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    raise SystemExit(main(sys.argv[1:]))

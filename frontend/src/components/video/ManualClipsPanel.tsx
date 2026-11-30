@@ -69,6 +69,25 @@ export default function ManualClipsPanel({
     fileRef.current?.click();
   };
 
+  // Kéo thả 1 file .mp4 vào dòng clip → nhập cho đúng clip đó.
+  const [dropIdx, setDropIdx] = useState<number | null>(null);
+  const dropProps = (idx: number) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (!canImport || importClip.isPending) return;
+      e.preventDefault();
+      setDropIdx(idx);
+    },
+    onDragLeave: () => setDropIdx((d) => (d === idx ? null : d)),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDropIdx(null);
+      if (!canImport || importClip.isPending) return;
+      const f = [...(e.dataTransfer.files ?? [])].find((x) => x.name.toLowerCase().endsWith(".mp4"));
+      if (f) importClip.mutate({ index: idx, file: f });
+      else alert("Chỉ nhận file .mp4 cho clip.");
+    },
+  });
+
   const onFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     e.target.value = "";
@@ -126,7 +145,8 @@ export default function ManualClipsPanel({
       )}
 
       {manual && (active || manual.phase === "error") && (
-        <div className="mt-3 space-y-2 rounded-lg border border-white/10 bg-background p-3">
+        <div {...(current !== null ? dropProps(current) : {})}
+             className={`mt-3 space-y-2 rounded-lg border p-3 ${current !== null && dropIdx === current ? "border-accent bg-accent/15" : "border-white/10 bg-background"}`}>
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-gray-200">
               {PHASE_LABEL[manual.phase] ?? manual.phase}
@@ -159,6 +179,7 @@ export default function ManualClipsPanel({
                         onClick={() => pickFile(current)}>
                   📁 Nhập file cho clip này
                 </button>
+                <span className="self-center text-[10px] text-gray-500">hoặc kéo thả file .mp4 vào khung này</span>
               </div>
               <p className="text-[11px] text-gray-500">
                 Đừng đóng cửa sổ Cốc Cốc Flow của tool. Chỉ bấm Tạo 1 lần cho mỗi clip, chờ tool tải xong
@@ -177,8 +198,9 @@ export default function ManualClipsPanel({
             const isCur = active && c.index === current;
             const tag = `clip_${String(c.index).padStart(2, "0")}`;
             return (
-              <div key={c.index}
-                   className={`rounded border px-2 py-1.5 ${isCur ? "border-sky-400/60 bg-sky-950/30" : c.done ? "border-green-500/20 bg-green-950/10" : "border-white/5 bg-background"}`}>
+              <div key={c.index} {...dropProps(c.index)}
+                   title="Kéo thả file .mp4 vào đây để nhập cho clip này"
+                   className={`rounded border px-2 py-1.5 ${dropIdx === c.index ? "border-accent bg-accent/15" : isCur ? "border-sky-400/60 bg-sky-950/30" : c.done ? "border-green-500/20 bg-green-950/10" : "border-white/5 bg-background"}`}>
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
                   <span className={`font-mono font-semibold ${c.done ? "text-green-400" : "text-gray-200"}`}>
                     {c.done ? "✓" : "○"} {tag}

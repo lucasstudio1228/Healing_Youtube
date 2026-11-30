@@ -327,3 +327,55 @@ export function useImportClip(projectId: number) {
     },
   });
 }
+
+// ── Video tự quay (own_clips) ─────────────────────────────────
+/** Tải lần lượt nhiều video tự quay lên project (giữ tên, trùng tên → thêm hậu tố). */
+export async function uploadOwnClips(
+  projectId: number,
+  files: File[],
+  onProgress?: (done: number, total: number, name: string, pct: number) => void,
+): Promise<void> {
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const fd = new FormData();
+    fd.append("file", f);
+    onProgress?.(i, files.length, f.name, 0);
+    await api.post(`${base(projectId)}/own-clips`, fd, {
+      headers: { "Content-Type": "multipart/form-data" },
+      timeout: 0,
+      onUploadProgress: (e) =>
+        onProgress?.(i, files.length, f.name, e.total ? Math.round((e.loaded / e.total) * 100) : 0),
+    });
+  }
+  onProgress?.(files.length, files.length, "", 100);
+}
+
+export function useUploadOwnClips(projectId: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ files, onProgress }: {
+      files: File[];
+      onProgress?: (done: number, total: number, name: string, pct: number) => void;
+    }) => uploadOwnClips(projectId, files, onProgress),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["video", projectId] });
+      qc.invalidateQueries({ queryKey: ["project", projectId] });
+    },
+  });
+}
+
+export function useRemoveOwnClip(projectId: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) =>
+      api.delete(`${base(projectId)}/own-clips/${encodeURIComponent(name)}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["video", projectId] });
+      qc.invalidateQueries({ queryKey: ["project", projectId] });
+    },
+  });
+}
+
+export function ownClipUrl(projectId: number, name: string): string {
+  return `${API_BASE}${base(projectId)}/own-clips/${encodeURIComponent(name)}`;
+}

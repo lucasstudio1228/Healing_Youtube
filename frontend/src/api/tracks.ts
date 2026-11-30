@@ -81,3 +81,14 @@ export function useDeleteAllTracks(projectId: number) {
     onSuccess: () => invalidate(qc, projectId),
   });
 }
+
+/** Mở hộp thoại chọn thư mục của Windows (backend chạy cùng máy) → đường dẫn
+ *  thật cho ô Scan folder. null = người dùng bấm Huỷ. */
+export async function pickFolderDialog(title: string, initial = ''): Promise<string | null> {
+  const res = await api.post<{ path: string | null }>(
+    '/api/settings/pick-folder',
+    { title, initial },
+    { timeout: 0 }
+  );
+  return res.data.path;
+}

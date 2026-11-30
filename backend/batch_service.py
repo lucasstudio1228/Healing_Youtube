@@ -186,7 +186,9 @@ def create_batch(count: int, instrument: str, music_style: str, video_style: str
                  mix_duration_minutes: float = 120.0,
                  intro_mode: str = "thumbnail",
                  cast_mode: str = "character_pet",
-                 audio_only: bool = False) -> dict:
+                 audio_only: bool = False,
+                 video_fps: int = 120,
+                 video_effects: Optional[dict] = None) -> dict:
     """
     Sinh N ý tưởng phân biệt (1 call LLM, KHÔNG tốn credit Suno) → tạo N Project
     cùng batch_id → tạo BatchRun → khởi động thread chạy tuần tự.
@@ -256,7 +258,8 @@ def create_batch(count: int, instrument: str, music_style: str, video_style: str
                                   theme, channel_name, tgt, mca, mix_duration_minutes,
                                   styles_cycle=styles_cycle, channel_id=channel_id,
                                   intro_mode=intro_mode, cast_mode=cast_mode,
-                                  audio_only=audio_only)
+                                  audio_only=audio_only, video_fps=video_fps,
+                                  video_effects=video_effects)
     finally:
         _create_lock.release()
 
@@ -267,8 +270,13 @@ def _create_batch_rows(ideas, count, instrument, music_style, style_key, theme,
                        channel_id: Optional[int] = None,
                        intro_mode: str = "thumbnail",
                        cast_mode: str = "character_pet",
-                       audio_only: bool = False) -> dict:
+                       audio_only: bool = False,
+                       video_fps: int = 120,
+                       video_effects: Optional[dict] = None) -> dict:
+    from backend.video import config as video_config
     batch_key = uuid.uuid4().hex
+    fps = video_config.normalize_video_fps(video_fps)
+    effects = video_config.normalize_video_effects(video_effects or {})
     params = {
         "count": count, "instrument": instrument, "music_style": music_style,
         "video_style": ("channel:" + ",".join(dict.fromkeys(styles_cycle))
@@ -279,6 +287,7 @@ def _create_batch_rows(ideas, count, instrument, music_style, style_key, theme,
         "mix_duration_minutes": float(mix_duration_minutes),
         # «Auto Audio»: mỗi sản phẩm chỉ Suno → Mix (không video / YouTube).
         "audio_only": bool(audio_only),
+        "video_fps": fps, "video_effects": effects,
     }
 
     with Session(engine) as session:
@@ -301,6 +310,8 @@ def _create_batch_rows(ideas, count, instrument, music_style, style_key, theme,
                 auto_upload=not audio_only,
                 batch_id=batch_key,
                 mix_duration_minutes=float(mix_duration_minutes),
+                video_source="ai", video_fps=fps,
+                video_effects=json.dumps(effects, ensure_ascii=False),
             )
             session.add(p)
             session.commit()

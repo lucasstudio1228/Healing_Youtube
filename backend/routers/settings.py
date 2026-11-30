@@ -321,3 +321,41 @@ def close_chatgpt_window():
             or not video_job_manager.cancel(CHATGPT_JOB_ID)):
         raise HTTPException(409, "Cửa sổ ChatGPT không mở.")
     return {"status": "closing", **_chatgpt_window()}
+
+
+# ── Hộp thoại chọn thư mục của Windows (ô «Scan folder») ─────────────
+# Trình duyệt/WebView không cho biết ĐƯỜNG DẪN thật của thư mục được chọn hoặc
+# kéo thả, mà Scan cần đường dẫn trên máy (quét tại chỗ, không chép WAV) →
+# backend (chạy cùng máy) mở hộp thoại tkinter trong 1 process con.
+_PICK_FOLDER_SCRIPT = (
+    "import sys, tkinter as tk\n"
+    "from tkinter import filedialog\n"
+    "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); r.update()\n"
+    "p = filedialog.askdirectory(parent=r, title=sys.argv[1],"
+    " initialdir=sys.argv[2] or None, mustexist=True)\n"
+    "r.destroy(); sys.stdout.write(p or '')\n"
+)
+
+
+def pick_folder_dialog(title: str, initial: str = "", timeout: int = 900) -> str | None:
+    """Mở hộp thoại chọn thư mục; trả đường dẫn hoặc None (bấm Huỷ)."""
+    import os
+    import subprocess
+    init = initial if initial and Path(initial).is_dir() else ""
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    try:
+        r = subprocess.run([sys.executable, "-c", _PICK_FOLDER_SCRIPT, title, init],
+                           capture_output=True, timeout=timeout, env=env,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return None
+    out = r.stdout.decode("utf-8", "replace").strip()
+    return str(Path(out)) if out else None
+
+
+@router.post("/pick-folder")
+def pick_folder(body: dict | None = None):
+    body = body or {}
+    title = str(body.get("title") or "Chọn thư mục")[:120]
+    path = pick_folder_dialog(title, str(body.get("initial") or ""))
+    return {"path": path}

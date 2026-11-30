@@ -1,4 +1,5 @@
 """CRUD cho /api/projects."""
+import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 
@@ -33,6 +34,8 @@ def _effective_channel(session: Session, project: Project) -> dict:
 
 
 def to_response(session: Session, project: Project) -> ProjectResponse:
+    from backend.video import config as video_config
+    from backend.video import service as video_service
     track_count, mix_count = _counts(session, project.id)
     channel = _effective_channel(session, project)
     return ProjectResponse(
@@ -43,6 +46,11 @@ def to_response(session: Session, project: Project) -> ProjectResponse:
         video_style=project.video_style,
         intro_mode=getattr(project, "intro_mode", None) or "thumbnail",
         cast_mode=getattr(project, "cast_mode", None) or "character_pet",
+        video_source=video_config.normalize_video_source(getattr(project, "video_source", None)),
+        video_fps=video_config.normalize_video_fps(getattr(project, "video_fps", None)),
+        video_effects=video_config.normalize_video_effects(
+            getattr(project, "video_effects", None) or ""),
+        own_clip_count=len(video_service.list_own_clips(project.id, project.name)),
         instrument=project.instrument, music_style=project.music_style,
         auto_upload=project.auto_upload,
         music_source=getattr(project, "music_source", "local"),
@@ -199,9 +207,14 @@ def create_project(data: ProjectCreate, session: Session = Depends(get_session))
     values["music_style"] = (values.get("music_style") or "").strip()
     _check_channel(session, values.get("channel_id"))
     from backend.video import channel_looks
+    from backend.video import config as video_config
     values["video_style"] = channel_looks.resolve_video_style(
         values.get("video_style"), values["instrument"], values["music_style"],
         channel_id=values.get("channel_id"))
+    values["video_effects"] = json.dumps(
+        video_config.normalize_video_effects(values.get("video_effects") or {}),
+        ensure_ascii=False)
+    values["video_fps"] = video_config.normalize_video_fps(values.get("video_fps"))
     project = Project(**values)
     session.add(project)
     session.commit()
@@ -226,6 +239,8 @@ def create_batch(data: BatchCreate):
             channel_name=data.channel_name, channel_id=data.channel_id,
             mix_duration_minutes=data.mix_duration_minutes,
             audio_only=data.audio_only,
+            video_fps=data.video_fps,
+            video_effects=(data.video_effects.model_dump() if data.video_effects else None),
         )
     except RuntimeError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -322,7 +337,7 @@ def update_project(project_id: int, data: ProjectUpdate,
     values = data.model_dump(exclude_unset=True)
     if "channel_id" in values:
         _check_channel(session, values["channel_id"])
-    for key in ("intro_mode", "cast_mode"):
+    for key in ("intro_mode", "cast_mode", "video_source", "video_fps", "video_effects"):
         if key in values and values[key] is None:
             values.pop(key)                    # null = giữ nguyên lựa chọn cũ
     new_name = values.pop("name", None)
@@ -333,6 +348,10 @@ def update_project(project_id: int, data: ProjectUpdate,
         if key == "video_style":
             from backend.video import config as video_config
             value = video_config.normalize_style(value)
+        elif key == "video_effects":
+            from backend.video import config as video_config
+            value = json.dumps(video_config.normalize_video_effects(value),
+                               ensure_ascii=False)
         elif key == "instrument" and (value or "").strip() != (project.instrument or ""):
             # Chỉ chuẩn hoá khi THẬT SỰ đổi — giữ nguyên chuỗi cũ (vd lấy từ ánh xạ
             # kênh) để chữ ký hồ sơ prompt của project đã có ảnh không bị lệch.

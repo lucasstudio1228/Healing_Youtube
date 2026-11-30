@@ -15,7 +15,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from backend.database import get_session
@@ -26,6 +26,11 @@ from backend.video import suno_service
 from backend.video.job_manager import video_job_manager
 
 router = APIRouter(prefix="/api/projects/{project_id}/suno", tags=["suno"])
+
+
+def _producer_log(msg: str) -> None:
+    """Tiến độ AI Music Producer (ChatGPT web) ra log backend."""
+    logging.getLogger(__name__).info("[producer] %s", msg)
 
 
 class StartBody(BaseModel):
@@ -46,6 +51,9 @@ class StartBody(BaseModel):
     max_create_actions: Optional[int] = None
     max_generation_credits: Optional[int] = None
     max_new_song_downloads: Optional[int] = None
+    # Thanh trượt do AI Music Producer đề xuất (giao diện gửi kèm khi Start).
+    weirdness: Optional[int] = Field(default=None, ge=0, le=100)
+    style_influence: Optional[int] = Field(default=None, ge=0, le=100)
     auto_continue_workflow: Optional[bool] = None
     # True = «Auto Audio» (Suno → Mix rồi dừng); False/None = «Full auto».
     audio_only: Optional[bool] = None
@@ -159,7 +167,8 @@ def suno_generate_styles(project_id: int, body: GenStylesBody,
 
     from backend.database import DB_PATH
     from backend.core_bridge import get_api_config_from_db
-    from backend.video.suno_prompt import generate_suno_styles
+    from backend.video.suno_prompt import (close_producer, generate_suno_styles,
+                                           producer_api_config)
 
     title = (project.name or "").strip()
     from backend.video.prompt_catalog import project_brief
@@ -175,12 +184,20 @@ def suno_generate_styles(project_id: int, body: GenStylesBody,
     # một trong hai (thường luôn có Project Title).
     result = None
     if idea or title:
-        result = generate_suno_styles(json.dumps(context, ensure_ascii=False), api_config,
-                                      project_title=title, creative_brief=brief["music"])
+        # AI Music Producer = ChatGPT web (người dùng bấm → chờ đăng nhập ≤ 10');
+        # API key chỉ còn dự phòng + dịch.
+        pcfg = producer_api_config(api_config, _producer_log, manual=True)
+        try:
+            result = generate_suno_styles(json.dumps(context, ensure_ascii=False), pcfg,
+                                          log=_producer_log, project_title=title,
+                                          creative_brief=brief["music"])
+        finally:
+            close_producer(pcfg)
 
     if result is None:
         raise HTTPException(422, "AI chưa viết được Styles đúng hồ sơ project. "
-                            "Kiểm tra API/model hoặc rút gọn ý tưởng; không thay bằng preset khác nội dung.")
+                            "Kiểm tra đăng nhập ChatGPT web (⚙️ Settings) / API key hoặc rút "
+                            "gọn ý tưởng; không thay bằng preset khác nội dung.")
     else:
         styles = result["styles"]
         exclusions = result["exclusions"]
@@ -191,7 +208,10 @@ def suno_generate_styles(project_id: int, body: GenStylesBody,
     channel = _classify_and_prepare(db, project, title, idea, styles, api_config,
                                     audio_only=body.audio_only)
     return {"source": source, "styles": styles, "exclusions": exclusions,
-            "note": note, "channel": channel}
+            "note": note, "channel": channel,
+            "suno_params": result.get("suno_params") or {},
+            "engine": result.get("engine") or "api",
+            "analysis": result.get("analysis") or {}}
 
 
 def _classify_and_prepare(db: Session, project: Project, title: str, idea: str,

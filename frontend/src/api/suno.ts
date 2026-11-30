@@ -73,7 +73,9 @@ export function useSunoGenerateStyles(projectId: number) {
   const qc = useQueryClient();
   return useMutation<SunoGenerateStylesResponse, unknown, SunoGenerateStylesBody>({
     mutationFn: async (body) =>
-      (await api.post(`${base(projectId)}/generate-styles`, body)).data,
+      // ChatGPT web (model mạnh nhất, suy nghĩ cao) có thể mất vài phút → 30 phút.
+      (await api.post(`${base(projectId)}/generate-styles`, body,
+                      { timeout: 1_800_000 })).data,
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["project", projectId] }),
   });

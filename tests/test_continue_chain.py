@@ -19,6 +19,7 @@ from backend.video import thumbnail_recipe as _thumb_recipe  # noqa: E402
 _LEDGER_DIR = None
 _LEDGER_PATCH = None
 _AI_PATCH = None
+_VS_PATCH = None
 
 
 def setUpModule():
@@ -34,9 +35,18 @@ def setUpModule():
     _AI_PATCH = _mock.patch.object(_tai, "load_settings",
                                    lambda *a, **k: _tai.ThumbAISettings(engine="pil"))
     _AI_PATCH.start()
+    # Nguồn video/fps/hiệu ứng: mặc định — không đọc DB thật.
+    global _VS_PATCH
+    from backend.video import config as _vc, service as _svc
+    _VS_PATCH = _mock.patch.object(_svc, 'project_video_settings', lambda pid: {
+        'source': 'ai', 'fps': _vc.DEFAULT_VIDEO_FPS,
+        'effects': _vc.normalize_video_effects({})})
+    _VS_PATCH.start()
 
 
 def tearDownModule():
+    if _VS_PATCH:
+        _VS_PATCH.stop()
     if _AI_PATCH:
         _AI_PATCH.stop()
     if _LEDGER_PATCH:

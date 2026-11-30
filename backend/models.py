@@ -50,6 +50,13 @@ class Project(SQLModel, table=True):
     # Dàn cảnh: "character_pet" (MẶC ĐỊNH — nhân vật chính + linh thú/thú nuôi)
     # hoặc "scenery" (chỉ cảnh vật, không nhân vật, không con vật).
     cast_mode: str = "character_pet"
+    # Nguồn hình video final (2026-11-29): "ai" (10 clip AI — MẶC ĐỊNH) | "own"
+    # (chỉ video tự quay, media/<project>/own_clips/) | "mixed" (AI + tự quay).
+    video_source: str = "ai"
+    # FPS video final (60 | 120 — slow motion 0.7x nội suy RIFE).
+    video_fps: int = 120
+    # Hiệu ứng video final (JSON, xem video/config.normalize_video_effects).
+    video_effects: str = ""
 
     # ── Auto-upload YouTube ──
     # Loại nhạc cụ + phong cách nhạc: dùng để tra ChannelMapping → chọn đúng

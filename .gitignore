@@ -10,11 +10,11 @@ venv/
 .runtime_packages311/
 
 # App data & output (nguoi dung tu sinh - KHONG day len repo)
-data/
-outputs/
-stems/
-Projects/
-media/
+/data/
+/outputs/
+/stems/
+/Projects/
+/media/
 *.db
 *.sqlite
 *.sqlite3
@@ -51,3 +51,6 @@ tests/_probe_*.py
 tests/_run_*.py
 # Thùng rác project (giữ 7 ngày trước khi xoá vĩnh viễn)
 Trash/
+
+# RIFE (rife-ncnn-vulkan, tải riêng ~430 MB) — không đưa lên git
+tools/rife/

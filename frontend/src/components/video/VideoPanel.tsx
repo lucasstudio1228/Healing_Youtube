@@ -11,6 +11,9 @@ import {
 } from "../../api/video";
 import { useProject, useUpdateProject } from "../../api/projects";
 import ManualClipsPanel from "./ManualClipsPanel";
+import VideoOptionsFields, { DEFAULT_VIDEO_EFFECTS } from "./VideoOptionsFields";
+import OwnClipsManager from "./OwnClipsManager";
+import type { VideoEffects, VideoFps, VideoSource } from "../../types";
 import { FinalVideoPlayer } from "./FinalVideoPlayer";
 import { apiErrorText, useChannelMappings } from "../../api/youtube";
 import { vndText, ChatGPTLoginPanel } from "../settings/ThumbnailAiSettings";
@@ -118,6 +121,14 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
   const p = st.params;
   const job = st.job;
   const busy = job?.status === "running" || job?.status === "pending";
+  // Ưu tiên project (được làm mới ngay sau PATCH); /video/status chỉ dự phòng.
+  const vSource: VideoSource = (project?.video_source as VideoSource) ?? st.video_source ?? "ai";
+  const vFps: VideoFps = (project?.video_fps as VideoFps) ?? st.video_fps ?? 120;
+  const vEffects: VideoEffects = {
+    ...DEFAULT_VIDEO_EFFECTS,
+    ...(st.video_effects ?? {}),
+    ...(project?.video_effects ?? {}),
+  };
   const browserOpen = busy && !!job?.kind?.startsWith("browser-");
   const imagesDone = st.image_count >= p.image_count;
   const clipsDone  = st.clip_count >= p.total_clips;
@@ -403,12 +414,33 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
               `${p.image_count} ảnh (bìa + ${p.cast_mode === "scenery" ? "bảng bối cảnh + bảng ánh sáng" : "2 bảng nhân vật"}) → ${p.total_clips} clip`,
               `Shuffle T+${p.t_window}`,
               `Fade ${p.blend_seconds}s · slow ${p.slow_speed}x`,
+              `${vSource === "ai" ? "🤖 Clip AI" : vSource === "own" ? "🎥 Video tự quay" : "🔀 AI + tự quay"} · ${vFps}fps`,
             ].map((t) => (
               <span key={t} className="rounded-full border border-white/10 bg-background px-2.5 py-1 text-gray-300">
                 {t}
               </span>
             ))}
           </div>
+        </Section>
+
+        <Section title="Nguồn hình & hiệu ứng video final">
+          <VideoOptionsFields
+            source={vSource}
+            onSource={(v) => updateProject.mutate({ video_source: v })}
+            fps={vFps}
+            onFps={(v) => updateProject.mutate({ video_fps: v })}
+            effects={vEffects}
+            onEffects={(v) => updateProject.mutate({ video_effects: v })}
+            disabled={busy || updateProject.isPending}
+          />
+          <p className="mt-2 text-[11px] text-gray-500">
+            Lưu ngay khi chọn. Đổi xong bấm «Ghép video» để làm lại final — ảnh/clip đã có được giữ.
+          </p>
+          {vSource !== "ai" && (
+            <div className="mt-3 border-t border-white/10 pt-3">
+              <OwnClipsManager projectId={projectId} clips={st.own_clips ?? []} busy={busy} />
+            </div>
+          )}
         </Section>
 
         <Section title="Phong cách hình ảnh & video">

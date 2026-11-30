@@ -11,6 +11,8 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import config
+
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True)
@@ -221,10 +223,13 @@ _MCI = "minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
 
 
 def _slowmo_target(src: Path, cache_dir: Path, speed: float, fps: int,
-                   width: int, height: int) -> Path:
+                   width: int, height: int, engine: str = "mci",
+                   framing: str = "fit") -> Path:
     import hashlib
     key = hashlib.sha1(str(src.resolve()).lower().encode("utf-8")).hexdigest()[:8]
-    return cache_dir / f"{src.stem}_{key}_s{speed:.3f}_f{fps}_{width}x{height}.mp4"
+    tag = ("" if engine == "mci" else f"_{engine}") + (
+        "" if framing == "fit" else f"_{framing}")
+    return cache_dir / f"{src.stem}_{key}_s{speed:.3f}_f{fps}_{width}x{height}{tag}.mp4"
 
 
 def _slowmo_fresh(src: Path, dst: Path) -> bool:
@@ -235,9 +240,8 @@ def _slowmo_fresh(src: Path, dst: Path) -> bool:
 
 
 def _slowmo_cmd(src: Path, dst: Path, speed: float, fps: int, width: int,
-                height: int, interpolate: bool) -> list[str]:
-    vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-          f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS/{speed},"
+                height: int, interpolate: bool, framing: str = "fit") -> list[str]:
+    vf = (config.frame_chain(width, height, framing) + f",setpts=PTS/{speed},"
           + (_MCI.format(fps=fps) if interpolate else f"fps={fps}"))
     return ["ffmpeg", "-y", "-i", str(src), "-an", "-vf", vf,
             "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-threads", "2",
@@ -247,17 +251,88 @@ def _slowmo_cmd(src: Path, dst: Path, speed: float, fps: int, width: int,
 def slowmo_clips(clips: list[str], speed: float, cache_dir: Path, *, fps: int = 30,
                  width: int = 1920, height: int = 1080, workers: int = 8,
                  cancel_check: Optional[Callable[[], bool]] = None,
-                 progress: Optional[Callable[[str], None]] = None) -> list[str]:
-    """Làm chậm từng clip (giữ thứ tự, trùng lặp xử lý 1 lần) bằng nội suy mci.
+                 progress: Optional[Callable[[str], None]] = None,
+                 engine: str = "mci", framing: str = "fit") -> list[str]:
+    """Làm chậm từng clip (giữ thứ tự, trùng lặp xử lý 1 lần) bằng nội suy khung.
 
-    Trả về đường dẫn clip đã chậm (phát ở 1.0x). Clip nào mci lỗi → làm lại bằng
-    nhân bản khung (vẫn đúng tốc độ). Huỷ job → kill mọi ffmpeg + JobCancelled."""
+    engine="rife": RIFE (GPU, mượt nhất) lần lượt từng clip; clip nào RIFE lỗi
+    (thiếu GPU/Vulkan…) → làm bằng mci. engine="mci": minterpolate song song.
+    Trả về đường dẫn clip đã chậm (phát ở 1.0x). Clip nào mci lỗi → nhân bản
+    khung (vẫn đúng tốc độ). Huỷ job → kill mọi tiến trình + JobCancelled."""
+    if engine == "rife":
+        from . import rife_slowmo
+        if rife_slowmo.available():
+            return _slowmo_rife(clips, speed, cache_dir, fps=fps, width=width,
+                                height=height, workers=workers,
+                                cancel_check=cancel_check, progress=progress,
+                                framing=framing)
+        if progress:
+            progress("Không thấy RIFE (tools/rife) → slow motion bằng mci (chậm hơn).")
+    return _slowmo_mci(clips, speed, cache_dir, fps=fps, width=width, height=height,
+                       workers=workers, cancel_check=cancel_check, progress=progress,
+                       framing=framing)
+
+
+def _slowmo_rife(clips: list[str], speed: float, cache_dir: Path, *, fps: int,
+                 width: int, height: int, workers: int,
+                 cancel_check: Optional[Callable[[], bool]],
+                 progress: Optional[Callable[[str], None]],
+                 framing: str = "fit") -> list[str]:
+    import time
+    from . import rife_slowmo
+    from .job_manager import JobCancelled
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    uniq: dict[str, Path] = {}
+    for c in clips:
+        uniq.setdefault(c, _slowmo_target(Path(c), cache_dir, speed, fps, width,
+                                          height, "rife", framing))
+    todo = [(Path(c), d) for c, d in uniq.items() if not _slowmo_fresh(Path(c), d)]
+    done = len(uniq) - len(todo)
+    if todo and progress:
+        progress(f"Slow motion {speed:.2f}x · {fps}fps (nội suy RIFE GPU): "
+                 f"{len(todo)} clip" + (f" — {done} clip có sẵn trong cache" if done else ""))
+    failed: list[str] = []
+    for i, (src, dst) in enumerate(todo):
+        if cancel_check and cancel_check():
+            raise JobCancelled("Đã huỷ khi đang làm slow motion.")
+        t0 = time.time()
+        try:
+            rife_slowmo.slowmo_clip(src, dst, speed, fps, width, height,
+                                    work_dir=cache_dir / f"_rife_work_{dst.stem[:40]}",
+                                    cancel_check=cancel_check, framing=framing)
+        except JobCancelled:
+            raise
+        except Exception as e:
+            failed.append(src.name)
+            if progress:
+                progress(f"RIFE lỗi ở {src.name} ({str(e)[:160]}) → làm clip này bằng mci")
+            continue
+        done += 1
+        if progress:
+            progress(f"Slow motion RIFE {speed:.2f}x · {fps}fps: {done}/{len(uniq)} clip "
+                     f"({src.name} {time.time() - t0:.0f}s)")
+    out = {c: str(d) for c, d in uniq.items()}
+    if failed:
+        fb = [c for c in uniq if Path(c).name in failed]
+        res = _slowmo_mci(fb, speed, cache_dir, fps=fps, width=width, height=height,
+                          workers=workers, cancel_check=cancel_check, progress=progress,
+                          framing=framing)
+        out.update(dict(zip(fb, res)))
+    return [out[c] for c in clips]
+
+
+def _slowmo_mci(clips: list[str], speed: float, cache_dir: Path, *, fps: int = 30,
+                width: int = 1920, height: int = 1080, workers: int = 8,
+                cancel_check: Optional[Callable[[], bool]] = None,
+                progress: Optional[Callable[[str], None]] = None,
+                framing: str = "fit") -> list[str]:
     import time
     from concurrent.futures import ThreadPoolExecutor
     cache_dir.mkdir(parents=True, exist_ok=True)
     uniq: dict[str, Path] = {}
     for c in clips:
-        uniq.setdefault(c, _slowmo_target(Path(c), cache_dir, speed, fps, width, height))
+        uniq.setdefault(c, _slowmo_target(Path(c), cache_dir, speed, fps, width, height,
+                                          "mci", framing))
     todo = [(Path(c), d) for c, d in uniq.items() if not _slowmo_fresh(Path(c), d)]
     procs: list[subprocess.Popen] = []
     cancelled = False
@@ -269,7 +344,7 @@ def slowmo_clips(clips: list[str], speed: float, cache_dir: Path, *, fps: int = 
             if cancelled:
                 return
             p = subprocess.Popen(_slowmo_cmd(src, tmp, speed, fps, width, height,
-                                             interpolate),
+                                             interpolate, framing),
                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                  text=True, encoding="utf-8", errors="replace")
             procs.append(p)
@@ -351,6 +426,8 @@ def assemble_video_blend(
     slowmo_cache: Optional[Path] = None,
     slowmo_workers: int = 8,
     cancel_check: Optional[Callable[[], bool]] = None,
+    slowmo_engine: str = "mci",
+    framing: str = "fit",
 ) -> dict:
     """
     Phát clip đầu đúng một lần làm intro. Các clip còn lại tạo thành visual
@@ -388,7 +465,8 @@ def assemble_video_blend(
         clip_sequence = slowmo_clips(
             list(clip_sequence), slow_speed, Path(slowmo_cache or out.parent / "_slowmo"),
             fps=fps, width=width, height=height, workers=slowmo_workers,
-            cancel_check=cancel_check, progress=lambda m: _p(m, 8.0))
+            cancel_check=cancel_check, progress=lambda m: _p(m, 8.0),
+            engine=slowmo_engine, framing=framing)
         slow_speed = 1.0
     _p(f"Đo độ dài {n} clip", 10.0)
     intro_clip = clip_sequence[0]
@@ -402,11 +480,14 @@ def assemble_video_blend(
 
     grade = (grade or "").strip().strip(",")
     transition = transition if transition in XFADE_TRANSITIONS else "softfade"
-    norm = (f"setpts=PTS/{slow_speed},"
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
-            f"fps={fps}," + (f"{grade}," if grade else "")
-            + "format=yuv420p,settb=AVTB")
+    framing = framing if framing in config.VIDEO_FRAMINGS else "fit"
+
+    def norm(i: int) -> str:
+        # Đã làm chậm trước (cache) → khung đã đúng cỡ, frame_chain gần như no-op.
+        return (f"setpts=PTS/{slow_speed},"
+                + config.frame_chain(width, height, framing, tag=str(i)) + ","
+                f"fps={fps}," + (f"{grade}," if grade else "")
+                + "format=yuv420p,settb=AVTB")
     # 1) Intro: clip_00 -> fade vào clip đầu cycle. Cắt đúng lúc clip cycle
     # đạt source-time D; visual cycle bên dưới cũng bắt đầu tại frame đó.
     # Có lead_image: [thumbnail L giây] → fade → clip_00 → fade → clip đầu cycle.
@@ -424,7 +505,7 @@ def assemble_video_blend(
             f":d=1:s={width}x{height}:fps={fps},"
             f"trim=end_frame={frames},setpts=PTS-STARTPTS,"
             "format=yuv420p,settb=AVTB[vl]",
-            f"[1:v]{norm}[v0]", f"[2:v]{norm}[v1]",
+            f"[1:v]{norm(1)}[v0]", f"[2:v]{norm(2)}[v1]",
             f"[vl][v0]{_xfade(transition, D, L - D)}[il]",
         ]
         intro_total = L + intro_dur - D
@@ -434,7 +515,7 @@ def assemble_video_blend(
                         "-i", str(lead), "-i", intro_clip, "-i", cycle_clips[0]]
         _p(f"Tạo intro: thumbnail {L:.0f}s (đẩy máy chậm) → clip 00 (chỉ một lần)", 20.0)
     else:
-        intro_parts = [f"[0:v]{norm}[v0]", f"[1:v]{norm}[v1]"]
+        intro_parts = [f"[0:v]{norm(0)}[v0]", f"[1:v]{norm(1)}[v1]"]
         intro_total = intro_dur
         intro_parts.append(
             f"[v0][v1]{_xfade(transition, D, max(0.0, intro_dur - D))}[ix]")
@@ -461,7 +542,7 @@ def assemble_video_blend(
     for c in cycle_inputs:
         inputs += ["-i", c]
     m = len(cycle_clips)
-    parts = [f"[{i}:v]{norm}[v{i}]" for i in range(m + 1)]
+    parts = [f"[{i}:v]{norm(i)}[v{i}]" for i in range(m + 1)]
     prev = "v0"
     running = cycle_input_durs[0]
     for k in range(1, m + 1):

@@ -13,6 +13,7 @@ Mọi chuỗi ở đây là TIẾNG ANH vì được dán thẳng vào prompt g�
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Optional
 
 
@@ -141,6 +142,33 @@ INSTRUMENTS: list[dict] = [
      "motion": "one hand turning the small crank slowly, the cylinder rotating",
      "suno": "music box (delicate metal comb melody, lullaby tone)",
      "short": "music box", "chords": True, "own": ('bells', 'mallet')},
+    # ── Nhạc cụ cafe / jazz (2026-11-29) ──
+    {"key": "saxophone", "label": "Saxophone", "vi": "Kèn Saxophone",
+     "aliases": ["saxophone", "sax", "alto sax", "tenor sax", "alto saxophone",
+                 "tenor saxophone", "soprano sax", "kèn saxophone", "kèn sax"],
+     "portable": True,
+     "visual": "a golden brass saxophone with a curved bell, pearl key buttons, a black mouthpiece and a neck strap",
+     "pose": "standing or seated on a stool, the saxophone hanging from the neck strap in front of the body, lips on the mouthpiece, both hands on the keys",
+     "motion": "fingers pressing the saxophone keys slowly, cheeks and chest breathing gently, the bell swaying very slightly",
+     "suno": "solo tenor saxophone (warm breathy smooth-jazz tone, soft legato phrases)",
+     "short": "saxophone", "chords": False},
+    {"key": "clarinet", "label": "Clarinet", "vi": "Kèn Clarinet",
+     "aliases": ["clarinet", "kèn clarinet"],
+     "portable": True,
+     "visual": "a slim black wooden clarinet with silver keys and a flared bell",
+     "pose": "seated, holding the clarinet angled down in front of the body, lips on the mouthpiece, both hands on the keys",
+     "motion": "fingers lifting and pressing the clarinet keys slowly, shoulders breathing gently",
+     "suno": "solo clarinet (mellow woody tone, soft legato)",
+     "short": "clarinet", "chords": False},
+    {"key": "vibraphone", "label": "Vibraphone", "vi": "Vibraphone (đàn gõ jazz)",
+     "aliases": ["vibraphone", "vibes"],
+     "portable": False,
+     "visual": "a vibraphone on a metal frame with rows of aluminium bars and long resonator tubes, played with soft yarn mallets",
+     "placement": "it stands on the floor on its own frame and is never on a desk or a table",
+     "pose": "standing behind the vibraphone, a soft mallet in each hand above the bars",
+     "motion": "the mallets striking the bars softly and slowly, bars shimmering with gentle vibrato",
+     "suno": "solo vibraphone (soft yarn mallets, warm shimmering jazz tone)",
+     "short": "vibraphone", "chords": True, "own": ('mallet',)},
 ]
 
 # Nhạc cụ "khác" người dùng tự gõ → vẫn khoá đúng tên đó, dùng mô tả chung.
@@ -251,7 +279,9 @@ MELODIC_FAMILIES: dict[str, tuple[str, ...]] = {
     "strings": ("string section", "string ensemble", "string pad", "string pads",
                 "orchestra", "orchestral"),
     "flute": ("flute", "flutes", "dizi", "xiao", "shakuhachi"),
-    "saxophone": ("saxophone", "sax"),
+    "saxophone": ("saxophone", "saxophones", "sax"),
+    "clarinet": ("clarinet", "clarinets"),
+    "brass": ("trumpet", "trumpets", "flugelhorn", "trombone", "horn section"),
     "ukulele": ("ukulele",),
     "synth": ("synth lead", "lead synth", "synth melody", "synth arpeggio", "arpeggiator"),
     "mallet": ("marimba", "vibraphone", "glockenspiel", "celesta", "xylophone"),
@@ -275,6 +305,7 @@ _FAMILY_EXCLUDES: dict[str, tuple[str, ...]] = {
     "flute": ("flute",),
     "erhu": ("erhu",),
     "saxophone": ("saxophone",),
+    "brass": ("trumpet",),
 }
 
 
@@ -387,6 +418,21 @@ GENRES: list[dict] = [
                  "soft room tone", "a quiet night breeze"],
      "mix": "tape saturation, gentle low-pass warmth, side-chained softness, wide but cozy stereo",
      "exclude": ["heavy 808", "trap hi-hats", "EDM build-ups"]},
+    # Cafe (2026-11-29): jazz quán cà phê / bossa — lead (piano, cello, sax…) + kèn
+    # nhẹ; đệm CHỈ là trống brush + contrabass (không có cao độ cạnh tranh lead).
+    {"key": "cafe", "match": ["cafe", "coffee", "coffee shop", "jazz cafe", "cafe jazz",
+                              "jazz", "bossa", "bossa nova", "smooth jazz", "bistro", "ca phe"],
+     "label": "Cafe jazz / bossa nova",
+     "bpm": (72, 96),
+     "drums": "soft brushed jazz drums, gentle ride cymbal, light swing or bossa nova groove",
+     "bass": "warm upright double bass walking softly", "beatless": False,
+     "scales": "jazz harmony with maj7 / m9 / 13 chords and ii-V-I turns (e.g. Dm9, G13, Cmaj7, A7b9)",
+     "accents": ["a soft coffee shop murmur", "quiet clinking of cups and saucers",
+                 "gentle rain on a cafe window", "warm vinyl crackle",
+                 "a soft walking upright bass line", "light brushed snare swirls",
+                 "a faint espresso machine hiss far away", "warm cozy room tone"],
+     "mix": "warm intimate small-club sound, soft tape warmth, close lead mic, gentle plate reverb",
+     "exclude": ["heavy 808", "EDM", "distorted guitar", "big band"]},
     {"key": "zen", "match": ["zen", "chinese", "oriental", "asian", "tao", "temple", "guqin"],
      "label": "Zen meditation",
      "bpm": (50, 66), "drums": "", "bass": "", "beatless": True,
@@ -433,7 +479,9 @@ _DEFAULT_GENRE = "meditation"
 
 
 def find_genre(music_style: str) -> dict:
-    n = f" {_norm(music_style)} "
+    # Bỏ dấu trước khi so ("Café" → "cafe", "Cà phê" → "ca phe").
+    folded = unicodedata.normalize("NFKD", music_style or "").encode("ascii", "ignore").decode()
+    n = f" {_norm(folded)} "
     for g in GENRES:
         if any(f" {_norm(m)} " in n for m in g["match"]):
             return g
@@ -461,7 +509,7 @@ HARMONY_DRONE = "Harmony: a single faint low drone beneath the {short}"
 # lời nhắc để AI hiểu Styles là kênh DUY NHẤT điều khiển âm nhạc.
 SUNO_FIXED_PARAMS = (
     "Suno settings fixed by the tool: model v6, Advanced mode, Lyrics without sung words "
-    "(instrumental), Duration Auto (target 3-5 min songs), Max Mode Off, Variety Off, "
+    "(instrumental), Duration Auto (target 3-5 min songs), Max Mode On, Variety Off, "
     "Style Influence high and Weirdness low (stick closely to the Styles text), Styles "
     "box max 1000 characters, Exclude styles box filled by the tool. Your Styles text is "
     "the ONLY control over the music, so every field must be concrete and audible and "

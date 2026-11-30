@@ -129,6 +129,8 @@ def resolve_batch_config(overrides: Optional[dict] = None) -> dict:
         "variety": int(ov.get("variety", base.variety)),
         "style_influence": int(ov.get("style_influence", base.style_influence)),
         "weirdness": int(ov.get("weirdness", base.weirdness)),
+        # Người dùng/giao diện tự đặt thanh trượt → producer không ghi đè.
+        "sliders_supplied": any(k in ov for k in ("weirdness", "style_influence")),
         "instrument_qc": bool(ov.get("instrument_qc", base.instrument_qc)),
         "preferred_duration_seconds_min": int(ov.get(
             "preferred_duration_seconds_min", base.preferred_duration_seconds_min)),
@@ -174,7 +176,8 @@ def prepare_batch_prompts(project: Project, cfg: dict, log=None) -> dict:
     from .prompt_catalog import project_brief, claim_prompts, prompt_hash
     from .prompt_workflow import project_context
     from .suno_prompt import (generate_suno_styles, compose_project_styles,
-                              build_suno_prompt_plan, PROMPT_WORKFLOW_VERSION)
+                              build_suno_prompt_plan, PROMPT_WORKFLOW_VERSION,
+                              producer_api_config, close_producer)
     context = project_context(project.id, project.name)
     context["music_idea"] = cfg.get("suno_idea") or context["music_idea"]
     if not cfg.get("prompt_plan"):
@@ -187,13 +190,24 @@ def prepare_batch_prompts(project: Project, cfg: dict, log=None) -> dict:
         if not cfg.get("styles_supplied"):
             from backend.core_bridge import get_api_config_from_db
             from backend.database import DB_PATH
-            result = generate_suno_styles(json.dumps(context, ensure_ascii=False),
-                         get_api_config_from_db(str(DB_PATH)), log=log,
-                         project_title=project.name, creative_brief=brief["music"])
+            # AI Music Producer hỏi ChatGPT web (API = dự phòng) — mở/đóng cửa
+            # sổ ChatGPT TRƯỚC khi mở trình duyệt Suno.
+            pcfg = producer_api_config(get_api_config_from_db(str(DB_PATH)), log)
+            try:
+                result = generate_suno_styles(json.dumps(context, ensure_ascii=False),
+                             pcfg, log=log,
+                             project_title=project.name, creative_brief=brief["music"])
+            finally:
+                close_producer(pcfg)
             if not result:
                 raise ValueError("Chưa viết được Styles từ hồ sơ project. Kiểm tra API hoặc "
                                  "nhập Styles đã duyệt; không chạy preset thay thế ý tưởng.")
             styles, cfg["exclusions"] = result["styles"], result["exclusions"]
+            params = result.get("suno_params") or {}
+            if params and not cfg.get("sliders_supplied"):
+                cfg.update({k: int(v) for k, v in params.items()
+                            if k in ("weirdness", "style_influence")})
+                cfg["suno_params_source"] = result.get("engine") or "ai"
         cfg["styles"] = compose_project_styles(styles, brief["music"])
         cfg["prompt_plan"] = build_suno_prompt_plan(cfg["styles"], cfg["exclusions"],
                                                    int(cfg["max_create_actions"]),

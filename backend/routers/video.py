@@ -223,6 +223,16 @@ def status(project_id: int, db: Session = Depends(get_session)):
         "cast_mode": cast_mode,
         "intro_mode": config.normalize_intro_mode(getattr(project, "intro_mode", None)),
     }
+    # Nguồn hình (AI / tự quay / trộn) + fps + hiệu ứng + danh sách video tự quay.
+    vs = {"source": config.normalize_video_source(getattr(project, "video_source", None)),
+          "fps": config.normalize_video_fps(getattr(project, "video_fps", None)),
+          "effects": config.normalize_video_effects(
+              getattr(project, "video_effects", None) or "")}
+    media["params"]["slow_speed"] = (vs["effects"]["slowmo"] and config.SLOW_SPEED) or 1.0
+    media["video_source"] = vs["source"]
+    media["video_fps"] = vs["fps"]
+    media["video_effects"] = vs["effects"]
+    media["own_clips"] = _own_clip_items(project_id, project.name)
     from backend.video.flow_manual import manual_state
     media["manual"] = manual_state(project_id)
     # Thumbnail: engine đang dùng (ai | pil) + cấu hình Thumbnail AI + mtime
@@ -338,6 +348,102 @@ def start_manual_clips(project_id: int, body: ManualClipsBody = ManualClipsBody(
     video_job_manager.submit(project_id, "clips-manual", service.run_manual_clips,
                              project.name, project.video_style, only, body.assemble)
     return {"status": "submitted", "kind": "clips-manual", "only": only}
+
+
+_OWN_DUR_CACHE: dict[tuple, Optional[float]] = {}
+
+
+def _own_clip_items(project_id: int, project_name: str) -> list[dict]:
+    # /status được poll liên tục → nhớ thời lượng theo (đường dẫn, mtime, size),
+    # không ffprobe lại từng video mỗi lần.
+    items = []
+    for p in service.list_own_clips(project_id, project_name):
+        st = p.stat()
+        key = (str(p), st.st_mtime_ns, st.st_size)
+        if key not in _OWN_DUR_CACHE:
+            try:
+                _OWN_DUR_CACHE[key] = round(service.probe_duration(str(p)), 1)
+            except Exception:
+                _OWN_DUR_CACHE[key] = None
+            if len(_OWN_DUR_CACHE) > 2000:
+                _OWN_DUR_CACHE.clear()
+        items.append({"name": p.name, "size": st.st_size, "duration": _OWN_DUR_CACHE[key]})
+    return items
+
+
+def _safe_own_name(name: str) -> str:
+    import re
+    base = Path(name or "").name
+    stem = re.sub(r'[^0-9A-Za-zÀ-ỹ ._()-]', "_", Path(base).stem).strip(" .") or "video"
+    ext = Path(base).suffix.lower()
+    if ext not in config.VIDEO_EXTS:
+        raise HTTPException(400, f"Chỉ nhận video: {', '.join(config.VIDEO_EXTS)}")
+    return f"{stem[:80]}{ext}"
+
+
+@router.get("/own-clips")
+def list_own_clips(project_id: int, db: Session = Depends(get_session)):
+    project = _project_or_404(db, project_id)
+    return {"items": _own_clip_items(project_id, project.name)}
+
+
+@router.post("/own-clips")
+async def upload_own_clip(project_id: int, file: UploadFile = File(...),
+                          db: Session = Depends(get_session)):
+    """Thêm 1 video người dùng tự quay → media/<project>/own_clips/ (giữ tên;
+    trùng tên → thêm hậu tố). Ghép lại video để dùng."""
+    project = _project_or_404(db, project_id)
+    name = _safe_own_name(file.filename or "")
+    d = config.own_clips_dir(project_id, project.name)
+    d.mkdir(parents=True, exist_ok=True)
+    dest = d / name
+    k = 2
+    while dest.exists():
+        dest = d / f"{Path(name).stem}_{k}{Path(name).suffix}"
+        k += 1
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with open(tmp, "wb") as out:
+            while chunk := await file.read(4 * 1024 * 1024):
+                out.write(chunk)
+        try:
+            service.probe_duration(str(tmp))
+        except Exception as exc:
+            raise HTTPException(400, f"File «{file.filename}» không đọc được như video.") from exc
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"status": "uploaded", "name": dest.name,
+            "items": _own_clip_items(project_id, project.name)}
+
+
+@router.delete("/own-clips/{name}")
+def delete_own_clip(project_id: int, name: str, db: Session = Depends(get_session)):
+    """Bỏ 1 video tự quay khỏi project → chuyển vào final/_removed_own/ (không xoá
+    vĩnh viễn — người dùng tự dọn nếu muốn)."""
+    project = _project_or_404(db, project_id)
+    _guard_busy()
+    src = config.own_clips_dir(project_id, project.name) / Path(name).name
+    if not src.is_file():
+        raise HTTPException(404, "Không thấy video này.")
+    bin_dir = config.final_dir(project_id, project.name) / "_removed_own"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    dst = bin_dir / src.name
+    k = 2
+    while dst.exists():
+        dst = bin_dir / f"{src.stem}_{k}{src.suffix}"
+        k += 1
+    src.replace(dst)
+    return {"status": "removed", "items": _own_clip_items(project_id, project.name)}
+
+
+@router.get("/own-clips/{name}")
+def get_own_clip(project_id: int, name: str, db: Session = Depends(get_session)):
+    project = _project_or_404(db, project_id)
+    src = config.own_clips_dir(project_id, project.name) / Path(name).name
+    if not src.is_file():
+        raise HTTPException(404, "Không thấy video này.")
+    return FileResponse(str(src))
 
 
 @router.post("/clips/{index}/import")

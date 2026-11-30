@@ -16,6 +16,10 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
+REM Tu cap nhat tu GitHub (chi nhanh main, khong ghi de file sua tay).
+REM Tat: Cai dat - Cap nhat phan mem, hoac set MM_NO_AUTO_UPDATE=1
+if exist "updater.py" .venv\Scripts\python.exe updater.py --auto --text
+
 echo.
 echo ============================================================
 echo   MASHUP MUSIC TOOL dang khoi dong...

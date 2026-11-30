@@ -21,6 +21,7 @@ STEM_IMAGE  = "images"    # media/<project>/images/0.png..40.png
 STEM_CLIP   = "clips"     # media/<pid>/clips/clip_00.mp4..
 STEM_FINAL  = "final"     # media/<pid>/final/final.mp4
 STEM_UPLOAD = "uploads"   # media/<pid>/uploads/<file> — nhạc nền upload cho video
+STEM_OWN    = "own_clips" # media/<pid>/own_clips/<file> — video người dùng tự quay
 
 # Đuôi file audio chấp nhận cho nhạc nền video (ffmpeg đọc trực tiếp được).
 AUDIO_EXTS = (".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma")
@@ -51,6 +52,12 @@ def final_dir(project_id: int, project_name: str | None = None) -> Path:
 
 def uploads_dir(project_id: int, project_name: str | None = None) -> Path:
     return project_dir(project_id, project_name) / STEM_UPLOAD
+
+def own_clips_dir(project_id: int, project_name: str | None = None) -> Path:
+    return project_dir(project_id, project_name) / STEM_OWN
+
+# Đuôi video người dùng tự quay được nhận (ffmpeg đọc trực tiếp).
+VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm", ".mts", ".m2ts", ".wmv")
 
 
 # ── Tham số sinh ảnh / video ────────────────────────────────────
@@ -128,15 +135,18 @@ class VideoParams:
     # 2026-09-29: Gemini Video khoá «Tạo video» sau ~10 lượt/ngày (Ultra) ⇒ CHƯA
     # nâng lại 40. Nâng thì chỉ đổi 3 số dưới — hồ sơ 20 cảnh được
     # prompt_workflow.extend_scene_count tự viết thêm cảnh còn thiếu.
-    scene_clips:     int   = 20              # 20 clip, 20 bối cảnh khác nhau
+    # 2026-11-29 (người dùng): hạ 20 → 10 clip/video — slow motion 0.7x 120fps
+    # nội suy RIFE làm mỗi clip dài/mượt hơn nên 10 bối cảnh là đủ. Hồ sơ cũ 20
+    # cảnh được fit_scene_count cắt bớt; project cũ đã có 20 clip vẫn ghép đủ 20.
+    scene_clips:     int   = 10              # 10 clip, 10 bối cảnh khác nhau
     # Giữ 2 field này cho API/UI cũ: clip 00 là intro, còn lại chạy cycle random.
-    rest_clips:      int   = 19
-    min_total_clips: int   = 20
+    rest_clips:      int   = 9
+    min_total_clips: int   = 10
 
     # Ghép/mix: blend (crossfade) + làm chậm
-    t_window:        int   = 10             # T+10: không lặp trong 10 clip kế
+    t_window:        int   = 8              # T+8: không lặp trong 8 clip kế (cycle 9 clip)
     blend_seconds:   float = 4.6            # crossfade êm (softfade) giữa 2 clip
-    slow_speed:      float = 0.58           # slow motion (nội suy khung mci, mượt)
+    slow_speed:      float = 0.7            # slow motion 0.7x (nội suy RIFE, mượt)
 
     @property
     def total_clips(self) -> int:
@@ -766,15 +776,152 @@ def liven_scenery_motion(text: str) -> str:
 
 
 # Nhạc chill → MỌI video slow motion (2026-10-28 người dùng: "video trôi quá nhanh").
-# Cảnh vật trước đây phát 1.0x → nay theo tốc độ phong cách kênh như chế độ nhân vật.
-# Chặn trên tốc độ + chặn dưới độ dài chuyển cảnh (cả look tự nhập / recipe cũ).
-MAX_PLAYBACK_SPEED = 0.62
+# 2026-11-29 người dùng chốt ĐÚNG 0.7x, 120fps, "cực kì smooth" → tốc độ cố định
+# SLOW_SPEED (không còn theo look) + chuyển cảnh ≥ MIN_BLEND_SECONDS.
+SLOW_SPEED = 0.7
+MAX_PLAYBACK_SPEED = SLOW_SPEED      # giữ tên cũ cho mã/test cũ
 MIN_BLEND_SECONDS = 4.2
-# Slow motion bằng nội suy chuyển động (minterpolate mci) thay vì nhân bản khung
-# (clip 24fps làm chậm 0.6x chỉ còn ~14 khung thật/giây → giật). Xử lý song song
-# từng clip, cache final/_slowmo/ → ghép lại không làm lại.
+# Slow motion bằng NỘI SUY KHUNG (không nhân bản khung — clip 24fps chậm 0.7x chỉ
+# còn ~17 khung thật/giây → giật). Engine "rife" (rife-ncnn-vulkan, GPU, mô hình
+# rife-v4.6: ~40–60s/clip 8s ở 120fps, không khựng) → lỗi/thiếu thì "mci"
+# (minterpolate CPU, chậm ~10 phút/clip, có nhịp khựng nhẹ). Cache final/_slowmo/.
 SMOOTH_SLOWMO = True
-SLOWMO_WORKERS = 8
+SLOWMO_ENGINE = "rife"
+SLOWMO_WORKERS = 8                   # số luồng song song khi dùng mci (CPU)
+RIFE_DIR = _ROOT / "tools" / "rife"
+RIFE_EXE = RIFE_DIR / "rife-ncnn-vulkan.exe"
+RIFE_MODEL = "rife-v4.6"
+RIFE_THREADS = "4:2:8"               # load:proc:save (đo trên RTX 3060: 41s/clip)
+# FPS xuất video final — chọn khi tạo project (60 | 120). YouTube phát tối đa 60fps.
+VIDEO_FPS_CHOICES = (60, 120)
+DEFAULT_VIDEO_FPS = 120
+
+
+# ── Nguồn hình cho video final (chọn khi tạo project, 2026-11-29) ──
+# "ai"    = 10 clip AI (Muse/Gemini) như cũ — MẶC ĐỊNH.
+# "own"   = CHỈ video người dùng tự quay (bỏ qua tạo ảnh/clip AI; thumbnail lấy
+#           1 khung từ video đầu tiên nếu chưa có ảnh bìa).
+# "mixed" = 10 clip AI + video tự quay trộn chung vòng lặp.
+VIDEO_SOURCES = ("ai", "own", "mixed")
+DEFAULT_VIDEO_SOURCE = "ai"
+
+
+def normalize_video_source(value: str | None) -> str:
+    v = (value or "").strip().lower()
+    return v if v in VIDEO_SOURCES else DEFAULT_VIDEO_SOURCE
+
+
+# Hiệu ứng video final (tuỳ chọn ở form tạo project). "look" = theo phong cách
+# kênh như cũ. Filter ffmpeg áp lên TỪNG clip (không áp lên ảnh thumbnail intro).
+VIDEO_GRADES = {
+    "look": None,                     # theo phong cách kênh
+    "none": "",                       # giữ màu gốc
+    "warm": "colorbalance=rs=0.06:gs=0.01:bs=-0.06:rm=0.04:bm=-0.04,eq=saturation=1.05",
+    "golden": ("colorbalance=rs=0.08:gs=0.03:bs=-0.08:rh=0.05:bh=-0.05,"
+               "eq=saturation=1.08:contrast=1.02"),
+    "cool": "colorbalance=rs=-0.05:bs=0.06:rm=-0.03:bm=0.04,eq=saturation=0.97",
+    "film": ("eq=contrast=0.94:saturation=0.85:brightness=0.02,"
+             "colorbalance=rs=0.03:bs=-0.02,curves=all='0/0.06 1/0.96'"),
+    "dreamy": "eq=saturation=0.92:brightness=0.03:gamma=1.04,gblur=sigma=0.7",
+    "vivid": "eq=saturation=1.18:contrast=1.04",
+    "bw": "hue=s=0,eq=contrast=1.05",
+}
+VIDEO_TRANSITIONS = ("look", "softfade", "dissolve", "fadeblack", "fadewhite",
+                     "fadegrays", "hblur")
+VIDEO_BLEND_CHOICES = (0, 4.5, 6.0, 8.0)      # 0 = theo phong cách kênh
+_FX_VIGNETTE = "vignette=angle=PI/5"
+_FX_GRAIN = "noise=alls=5:allf=t+u"
+_FX_LETTERBOX = ("drawbox=x=0:y=0:w=iw:h=ih*0.12:color=black@1:t=fill,"
+                 "drawbox=x=0:y=ih*0.88:w=iw:h=ih*0.12:color=black@1:t=fill")
+# Khung hình khi video nguồn không đúng 16:9 (vd quay dọc bằng điện thoại):
+# fit = vừa khung, viền đen | fill = phóng to cắt cho kín | blur = nền mờ phía sau.
+VIDEO_FRAMINGS = ("fit", "fill", "blur")
+
+DEFAULT_VIDEO_EFFECTS = {
+    "grade": "look", "transition": "look", "blend_seconds": 0,
+    "vignette": False, "grain": False, "letterbox": False,
+    "slowmo": True, "shuffle": True, "framing": "fit",
+}
+
+
+def frame_chain(width: int, height: int, framing: str = "fit", tag: str = "") -> str:
+    """Đoạn filter đưa 1 luồng hình về đúng width×height (SAR 1) theo `framing`.
+
+    Chèn được vào giữa 1 chuỗi «A,{frame_chain},B» (cả -vf lẫn -filter_complex);
+    `blur` dùng nhãn nội bộ → `tag` phải khác nhau cho mỗi đầu vào trong 1 graph."""
+    w, h = int(width), int(height)
+    if framing == "fill":
+        return (f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={w}:{h},setsar=1")
+    if framing == "blur":
+        a, b, bg, fg = (f"fra{tag}", f"frb{tag}", f"frg{tag}", f"frf{tag}")
+        # Làm mờ ở 1/4 độ phân giải (nhanh) rồi phóng lại; bán kính phải < nửa
+        # cạnh mặt phẳng màu (chroma = 1/2 luma) → tính theo cỡ khung.
+        rad = max(1, min(w // 4, h // 4) // 10)
+        return (f"split=2[{a}][{b}];"
+                f"[{a}]scale={w // 4}:{h // 4}:force_original_aspect_ratio=increase,"
+                f"crop={w // 4}:{h // 4},boxblur=luma_radius={rad}:luma_power=2,"
+                f"scale={w}:{h},setsar=1[{bg}];"
+                f"[{b}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"setsar=1[{fg}];"
+                f"[{bg}][{fg}]overlay=(W-w)/2:(H-h)/2,setsar=1")
+    return (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+
+
+def normalize_video_effects(value) -> dict:
+    """dict/JSON → bộ hiệu ứng hợp lệ (khoá lạ bị bỏ, giá trị sai → mặc định)."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else {}
+        except ValueError:
+            value = {}
+    src = value if isinstance(value, dict) else {}
+    out = dict(DEFAULT_VIDEO_EFFECTS)
+    if src.get("grade") in VIDEO_GRADES:
+        out["grade"] = src["grade"]
+    if src.get("transition") in VIDEO_TRANSITIONS:
+        out["transition"] = src["transition"]
+    try:
+        b = float(src.get("blend_seconds") or 0)
+        out["blend_seconds"] = b if b in VIDEO_BLEND_CHOICES else 0
+    except (TypeError, ValueError):
+        pass
+    for k in ("vignette", "grain", "letterbox", "slowmo", "shuffle"):
+        if k in src:
+            out[k] = bool(src[k])
+    if src.get("framing") in VIDEO_FRAMINGS:
+        out["framing"] = src["framing"]
+    return out
+
+
+def apply_video_effects(finish: dict, effects: dict) -> dict:
+    """Ghi đè thông số ghép (sau chill_finish) theo hiệu ứng người dùng chọn."""
+    fx = normalize_video_effects(effects)
+    out = dict(finish)
+    grade = out.get("grade") or ""
+    if fx["grade"] != "look":
+        grade = VIDEO_GRADES[fx["grade"]] or ""
+    extra = [f for f, on in ((_FX_VIGNETTE, fx["vignette"]), (_FX_GRAIN, fx["grain"]),
+                             (_FX_LETTERBOX, fx["letterbox"])) if on]
+    out["grade"] = ",".join(x for x in [grade.strip().strip(","), *extra] if x)
+    if fx["transition"] != "look":
+        out["transition"] = fx["transition"]
+    if fx["blend_seconds"]:
+        out["blend_seconds"] = float(fx["blend_seconds"])
+    if not fx["slowmo"]:
+        out["slow_speed"] = 1.0
+    out["shuffle"] = fx["shuffle"]
+    out["framing"] = fx["framing"]
+    return out
+
+
+def normalize_video_fps(value) -> int:
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_VIDEO_FPS
+    return v if v in VIDEO_FPS_CHOICES else DEFAULT_VIDEO_FPS
 
 
 def intro_motion_prompt(cast_mode: str | None) -> str:
@@ -1988,11 +2135,10 @@ SUNO    = SunoConfig()
 
 
 def chill_finish(finish: dict) -> dict:
-    """Ép thông số ghép về nhịp nhạc chill: tốc độ ≤ MAX_PLAYBACK_SPEED (slow motion),
-    chuyển cảnh ≥ MIN_BLEND_SECONDS (mềm). Áp cho mọi look/recipe cũ/chế độ cảnh vật."""
+    """Ép thông số ghép về nhịp nhạc chill: tốc độ = SLOW_SPEED (0.7x, slow motion
+    nội suy), chuyển cảnh ≥ MIN_BLEND_SECONDS (mềm). Áp cho mọi look/recipe cũ."""
     out = dict(finish)
-    out["slow_speed"] = round(min(float(out.get("slow_speed") or PARAMS.slow_speed),
-                                  MAX_PLAYBACK_SPEED), 3)
+    out["slow_speed"] = SLOW_SPEED
     out["blend_seconds"] = round(max(float(out.get("blend_seconds") or PARAMS.blend_seconds),
                                      MIN_BLEND_SECONDS), 2)
     return out

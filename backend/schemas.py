@@ -84,6 +84,20 @@ class ThumbAITestResult(BaseModel):
 # ---------- Projects ----------
 IntroMode = Literal["thumbnail", "font"]
 CastMode = Literal["character_pet", "scenery"]
+VideoSource = Literal["ai", "own", "mixed"]
+
+
+class VideoEffects(BaseModel):
+    """Hiệu ứng video final — "look" = theo phong cách kênh."""
+    grade: str = "look"
+    transition: str = "look"
+    blend_seconds: float = 0
+    vignette: bool = False
+    grain: bool = False
+    letterbox: bool = False
+    slowmo: bool = True
+    shuffle: bool = True
+    framing: Literal["fit", "fill", "blur"] = "fit"
 
 
 class ProjectCreate(BaseModel):
@@ -103,6 +117,10 @@ class ProjectCreate(BaseModel):
     intro_mode: IntroMode = "thumbnail"
     # Dàn cảnh: "character_pet" (mặc định — nhân vật + linh thú) | "scenery".
     cast_mode: CastMode = "character_pet"
+    # Nguồn hình video: AI (mặc định) | video tự quay | trộn — + fps + hiệu ứng.
+    video_source: VideoSource = "ai"
+    video_fps: Literal[60, 120] = 120
+    video_effects: Optional[VideoEffects] = None
 
 
 class ProjectBulkDelete(BaseModel):
@@ -126,6 +144,9 @@ class ProjectUpdate(BaseModel):
     video_style: Optional[str] = None
     intro_mode: Optional[IntroMode] = None
     cast_mode: Optional[CastMode] = None
+    video_source: Optional[VideoSource] = None
+    video_fps: Optional[Literal[60, 120]] = None
+    video_effects: Optional[VideoEffects] = None
     instrument: Optional[str] = None
     music_style: Optional[str] = None
     channel_id: Optional[int] = None         # null = bỏ chọn (tự khớp như cũ)
@@ -149,6 +170,10 @@ class ProjectResponse(BaseModel):
     video_style: str = "2d"
     intro_mode: str = "thumbnail"
     cast_mode: str = "character_pet"
+    video_source: str = "ai"
+    video_fps: int = 120
+    video_effects: dict = Field(default_factory=dict)
+    own_clip_count: int = 0
     instrument: str = ""
     music_style: str = ""
     auto_upload: bool = False
@@ -189,6 +214,9 @@ class BatchCreate(BaseModel):
     mix_duration_minutes: float = Field(default=120.0, ge=1, le=720)
     # True = «Auto Audio»: mỗi sản phẩm chỉ Suno → Mix (không video / YouTube).
     audio_only: bool = False
+    # Video final cho cả lô (AI clip): fps + hiệu ứng (video tự quay chỉ ở project đơn).
+    video_fps: Literal[60, 120] = 120
+    video_effects: Optional[VideoEffects] = None
 
 
 class BatchProjectItem(BaseModel):

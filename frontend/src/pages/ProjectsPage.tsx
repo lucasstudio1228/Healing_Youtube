@@ -18,6 +18,7 @@ import {
   useTrash,
 } from '../api/projects';
 import { formatBytes, useProjectDiskUsage } from '../api/storage';
+import { uploadOwnClips } from '../api/video';
 import type { Project } from '../types';
 
 // Lô chạy rất lâu (hàng giờ) → nhớ key qua reload để vẫn theo dõi được tiến độ.
@@ -32,6 +33,8 @@ export default function ProjectsPage() {
   const bulkDelete = useBulkDeleteProjects();
   const { data: usage, error: usageError } = useProjectDiskUsage();
   const [showForm, setShowForm] = useState(false);
+  // Tải video tự quay lên project vừa tạo (null = không tải).
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [showCleanup, setShowCleanup] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
   const { data: progressData, error: progressError } = useProjectsProgress();
@@ -255,9 +258,31 @@ export default function ProjectsPage() {
         saving={createProject.isPending}
         batchSaving={createBatch.isPending}
         batchError={batchError}
-        onSubmit={(data, { autoRun }) =>
+        uploadStatus={uploadStatus}
+        onSubmit={(data, { autoRun, ownFiles }) =>
           createProject.mutate(data, {
-            onSuccess: (p) => {
+            onSuccess: async (p) => {
+              if (ownFiles.length) {
+                try {
+                  await uploadOwnClips(p.id, ownFiles, (done, total, name, pct) =>
+                    setUploadStatus(
+                      done >= total
+                        ? `Đã tải ${total} video tự quay`
+                        : `Đang tải video tự quay ${done + 1}/${total}: ${name} — ${pct}%`
+                    )
+                  );
+                } catch (err) {
+                  setUploadStatus(null);
+                  setShowForm(false);
+                  window.alert(
+                    'Tải video tự quay lỗi — project đã tạo, hãy thêm lại video ở tab Video. ' +
+                      String((err as Error)?.message ?? err)
+                  );
+                  navigate(`/projects/${p.id}?tab=video`);
+                  return;
+                }
+                setUploadStatus(null);
+              }
               setShowForm(false);
               // Tự bấm FULL AUTO / AUTO AUDIO ở tab Suno của project mới.
               if (autoRun) navigate(`/projects/${p.id}?tab=suno&autorun=${autoRun}`);
@@ -274,6 +299,7 @@ export default function ProjectsPage() {
           })
         }
         onClose={() => {
+          if (uploadStatus) return; // đang tải video lên — đợi xong
           createBatch.reset();
           setShowForm(false);
         }}

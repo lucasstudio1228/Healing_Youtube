@@ -144,6 +144,14 @@ def project_progress(session: Session, project: Project, *, video_job=None,
         steps["images"]["state"] = "done"
     if n_clip >= need_clip:
         steps["clips"]["state"] = "done"
+    if vconfig.normalize_video_source(getattr(project, "video_source", None)) == "own":
+        # Chỉ dùng video tự quay: không tạo ảnh/clip AI.
+        own_dir = vconfig.own_clips_dir(pid, name)
+        n_own = (sum(1 for p in own_dir.iterdir() if p.suffix.lower() in vconfig.VIDEO_EXTS)
+                 if own_dir.is_dir() else 0)
+        steps["images"].update(state="skipped", detail="video tự quay")
+        steps["clips"].update(state="done" if n_own else "pending",
+                              detail=f"{n_own} video tự quay")
     if (final_dir / "final.mp4").exists():
         steps["final"].update(state="done", detail="final.mp4")
 

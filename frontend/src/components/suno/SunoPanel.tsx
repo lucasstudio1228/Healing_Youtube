@@ -164,6 +164,9 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
   const [exclusions, setExclusions] = useState("");
   const [genNote, setGenNote] = useState<string | null>(null);
   const [channel, setChannel] = useState<import("../../types").SunoChannelMatch | null>(null);
+  // Thanh trượt Suno AI Music Producer đề xuất (null = mặc định của tool).
+  const [aiParams, setAiParams] = useState<{ weirdness?: number; style_influence?: number } | null>(null);
+  const [producerNote, setProducerNote] = useState<string | null>(null);
 
   // ── Form override (khởi tạo từ defaults khi config tải xong) ──
   const [preset, setPreset] = useState("");
@@ -240,8 +243,16 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
       setExclusions(res.exclusions);
       setGenNote(res.note);
       setChannel(res.channel);
+      const params = res.suno_params && Object.keys(res.suno_params).length ? res.suno_params : null;
+      setAiParams(params);
+      setProducerNote([
+        res.engine === "chatgpt_web" ? "🎛 AI Music Producer (ChatGPT web)" : "🎛 AI Music Producer (API)",
+        params ? `Weirdness ${params.weirdness ?? "mặc định"} · Style Influence ${params.style_influence ?? "mặc định"}` : "",
+        res.analysis?.arrangement_strategy ? `Hướng phối: ${res.analysis.arrangement_strategy}` : "",
+      ].filter(Boolean).join(" — "));
       start.mutate({
         ...buildBody(),
+        ...(params ?? {}),
         styles: res.styles,
         exclusions: res.exclusions,
         auto_continue_workflow: true,
@@ -253,7 +264,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
       });
     } catch (e) {
       setGenNote("Không gọi được AI viết prompt: " +
-        errText(e, "kiểm tra API key ở ⚙️ Settings."));
+        errText(e, "kiểm tra đăng nhập ChatGPT web / API key ở ⚙️ Settings."));
     }
   }
 
@@ -311,6 +322,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
       max_generation_credits: maxCredits,
       max_new_song_downloads: maxDownloads,
       auto_continue_workflow: autoContinue,
+      ...(aiParams ?? {}),
     };
   }
 
@@ -356,6 +368,8 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
                     setStyles(p.styles);
                     setExclusions(p.exclusions);
                     setGenNote(null);
+                    setAiParams(null);
+                    setProducerNote(null);
                   }}
                   className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-40 ${
                     active
@@ -433,6 +447,11 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
             hoặc cần đăng nhập. Chỉ muốn viết prompt rồi tự bấm Start? Dùng nút ▶ Start
             ở cột phải.
           </p>
+          {producerNote && (
+            <p className="mt-2 rounded bg-background/60 p-2 text-[11px] text-sky-300">
+              {producerNote}
+            </p>
+          )}
           {genNote && (
             <p className="mt-2 rounded bg-amber-950/20 p-2 text-[11px] text-amber-300">
               {genNote}

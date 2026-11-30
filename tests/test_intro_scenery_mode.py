@@ -336,7 +336,10 @@ class StepAssembleIntroTests(unittest.TestCase):
                 thumb.write_bytes(b"png")
             finish = {"transition": "softfade", "blend_seconds": 2.8,
                       "slow_speed": 0.7, "grade": ""}
+            vs = {"source": "ai", "fps": config.DEFAULT_VIDEO_FPS,
+                  "effects": config.normalize_video_effects({})}
             with patch.object(service, "_project_intro_mode", return_value=intro_mode), \
+                    patch.object(service, "project_video_settings", return_value=vs), \
                     patch.object(service, "_title_look", return_value=({}, "3 Hours", finish, None)), \
                     patch.object(service, "probe_duration", return_value=600.0), \
                     patch.object(service, "render_thumbnail",
@@ -377,7 +380,9 @@ class StepAssembleIntroTests(unittest.TestCase):
                 _, _, asm, _ = self._run("thumbnail", cast=cast)
                 kw = asm.call_args.kwargs
                 self.assertLessEqual(kw["slow_speed"], config.MAX_PLAYBACK_SPEED)
-                self.assertLessEqual(kw["slow_speed"], 0.62)
+                self.assertEqual(kw["slow_speed"], 0.7)
+                self.assertEqual(kw["fps"], config.DEFAULT_VIDEO_FPS)
+                self.assertEqual(kw["slowmo_engine"], "rife")
                 self.assertGreaterEqual(kw["blend_seconds"], config.MIN_BLEND_SECONDS)
                 self.assertGreaterEqual(kw["blend_seconds"], 4.2)
                 self.assertTrue(kw["smooth_slowmo"])
