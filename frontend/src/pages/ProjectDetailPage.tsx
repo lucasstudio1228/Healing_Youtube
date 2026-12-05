@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import AppShell from '../components/layout/AppShell';
 import TrackList from '../components/tracks/TrackList';
 import TrackQcPanel from '../components/tracks/TrackQcPanel';
@@ -55,6 +56,13 @@ export default function ProjectDetailPage() {
   useEffect(() => {
     if (urlTab === 'suno' || urlTab === 'audio' || urlTab === 'video') setTab(urlTab);
   }, [urlTab, projectId]);
+  // Chuyển tab → tải lại track + mix (chuỗi tự động Suno → import → Mix chạy
+  // ở backend; cache cũ làm tab Audio trống dù DB đã có đủ track).
+  const qc = useQueryClient();
+  useEffect(() => {
+    qc.invalidateQueries({ queryKey: ['tracks', projectId] });
+    qc.invalidateQueries({ queryKey: ['mixes', projectId] });
+  }, [tab, projectId, qc]);
   const [editing, setEditing] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [activeMixId, setActiveMixId] = useState<number | null>(null);
@@ -205,6 +213,11 @@ export default function ProjectDetailPage() {
                 savedCrossfade={project?.mix_crossfade_seconds}
                 onSave={(d, c) =>
                   updateProject.mutate({ mix_duration_minutes: d, mix_crossfade_seconds: c })
+                }
+                savedSampleRate={project?.mix_sample_rate}
+                savedBitDepth={project?.mix_bit_depth}
+                onSaveFormat={(sr, bd) =>
+                  updateProject.mutate({ mix_sample_rate: sr, mix_bit_depth: bd })
                 }
               />
               {startError && (

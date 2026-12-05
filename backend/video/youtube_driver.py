@@ -538,6 +538,9 @@ def upload_draft(
         context.set_default_timeout(config.BROWSER.action_timeout_ms)
         context.set_default_navigation_timeout(config.BROWSER.nav_timeout_ms)
         page = context.new_page()
+        # Ẩn/hiện cửa sổ (browser_windows) — profile GPM đóng → tự rời sổ.
+        from . import browser_windows
+        browser_windows.track(page, "YouTube")
 
         _p("Mở YouTube Studio…", 5.0)
         page.goto(config.YOUTUBE_STUDIO_URL, wait_until="domcontentloaded")

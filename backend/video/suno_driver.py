@@ -19,11 +19,14 @@ hiện trong đó.
 """
 from __future__ import annotations
 
+import json
 import re
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 from . import config
 from .browser_base import query_first, click_first, fill_first, wait_ms
@@ -62,6 +65,10 @@ class SunoBudgetError(SunoError):
 class SunoDownloadLimit(SunoError):
     """Hết lượt tải của gói Suno (từ 03/09/2026: Pro 20, Premier 60 bài/tháng) →
     INSUFFICIENT_DOWNLOAD_ALLOWANCE. KHÔNG bao giờ tự mua 'download packs'."""
+
+
+class _SunoExportMissing(SunoError):
+    """Bản xuất đã lưu không còn ở đường dẫn Suno trả về."""
 
 
 @dataclass
@@ -143,6 +150,31 @@ def _url(page) -> str:
 
 def _short_url(page) -> str:
     return _url(page).split("?")[0][:80] or "about:blank"
+
+
+def _song_page_id(page) -> str | None:
+    url = urlsplit(_url(page))
+    prefix = "/song/"
+    if url.scheme != "https" or url.netloc.lower() not in {"suno.com", "www.suno.com"}:
+        return None
+    song_id = url.path.removeprefix(prefix).rstrip("/")
+    if url.path.startswith(prefix) and _UUID_RE.fullmatch(song_id):
+        return song_id.lower()
+    return None
+
+
+def _write_download_file(path: Path, body: bytes) -> None:
+    """Publish only a complete write, keeping temp and destination on one volume."""
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".suno-",
+                                         suffix=".part", delete=False) as output:
+            temp = Path(output.name)
+            output.write(body)
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def _is_timeout(e: BaseException) -> bool:
@@ -783,29 +815,31 @@ class SunoDriver:
         except Exception:
             pass
         self._wait(250)
-        st = loc.evaluate(self._JS_SLIDER_STATE)
-        if not st["onTop"]:
-            # Rãnh bị che (thanh cuộn panel/sticky footer) → cuộn vào giữa khung.
-            loc.evaluate("e => e.scrollIntoView({block: 'center'})")
-            self._wait(300)
-            st = loc.evaluate(self._JS_SLIDER_STATE)
-        x0, w = st["x"], max(1.0, st["w"])
-        cy = st["y"] + st["h"] / 2
         span = max(1, hi - lo)
         mouse = self.page.mouse
-
-        def pos(v: float) -> float:
-            return x0 + (v - lo) / span * w
-
         # LIVE: 1 cú click (down/up tại chỗ) KHÔNG đổi giá trị; phải KÉO (down →
         # move nhiều bước → up). Kéo từ vị trí hiện tại tới đích; biên thì kéo
         # vượt rãnh 12px cho chắc chạm min/max.
-        x = pos(target)
+        # LIVE 2026-12-03 (Tạo lại Suno): Weirdness 28 → đọc lại 100, không tái
+        # hiện được — toạ độ đo 1 lần rồi kéo 5 lần nên nếu khung More Options còn
+        # đang cuộn/dịch thì cả 5 lần đều trượt. → ĐO LẠI rãnh (chờ đứng yên)
+        # trước MỖI lần kéo; độ lệch hiệu chỉnh tính theo GIÁ TRỊ, không theo px.
+        bias = 0.0
         for _ in range(5):
             cur = self._read_now(loc)
             if cur is None or cur == target:
                 break
-            xe = x0 - 12 if target == lo else (x0 + w + 12 if target == hi else x)
+            st = self._stable_slider_state(loc)
+            if st is None:
+                break
+            x0, w = st["x"], max(1.0, st["w"])
+            cy = st["y"] + st["h"] / 2
+
+            def pos(v: float) -> float:
+                return x0 + (max(lo, min(hi, v)) - lo) / span * w
+
+            xe = x0 - 12 if target == lo else (
+                x0 + w + 12 if target == hi else pos(target + bias))
             xs = min(x0 + w - 2, max(x0 + 2, pos(cur)))
             mouse.move(xs, cy)
             self._wait(80)
@@ -817,8 +851,59 @@ class SunoDriver:
             self._wait(250)
             got = self._read_now(loc)
             if got is not None and got != target:
-                x = min(x0 + w, max(x0, x + (target - got) / span * w))
+                bias = max(-span / 4, min(span / 4, bias + (target - got)))
+        # Phím mũi tên (LIVE 2026-12-03: ←/→ = ±1; Home/End/PageDown KHÔNG ăn)
+        # chỉnh nốt phần lệch — không phụ thuộc toạ độ chuột.
+        if self._read_now(loc) not in (None, target):
+            self._nudge_slider_keys(loc, target)
         return self._read_now(loc)
+
+    def _stable_slider_state(self, loc) -> Optional[dict]:
+        """Toạ độ rãnh khi ĐÃ ĐỨNG YÊN (2 lần đo cách nhau 150ms trùng nhau) và
+        không bị phần tử khác che (che → cuộn vào giữa khung rồi đo lại)."""
+        prev = None
+        for i in range(8):
+            try:
+                st = loc.evaluate(self._JS_SLIDER_STATE)
+            except Exception:
+                return prev
+            if not st["onTop"] and i in (0, 4):
+                # Rãnh bị che (thanh cuộn panel/sticky footer) → cuộn vào giữa khung.
+                try:
+                    loc.evaluate("e => e.scrollIntoView({block: 'center'})")
+                except Exception:
+                    pass
+                self._wait(300)
+                prev = None
+                continue
+            same = prev is not None and all(
+                abs(st[k] - prev[k]) < 0.5 for k in ("x", "y", "w"))
+            if same and st["onTop"]:
+                return st
+            prev = st
+            self._wait(150)
+        return prev
+
+    def _nudge_slider_keys(self, loc, target: int) -> None:
+        """Focus thanh trượt rồi bấm ←/→ tới đích; phím không đổi giá trị thì
+        dừng (giao diện không nhận phím)."""
+        try:
+            loc.focus()
+        except Exception:
+            return
+        self._wait(120)
+        kb = self.page.keyboard
+        for _ in range(12):
+            cur = self._read_now(loc)
+            if cur is None or cur == target:
+                return
+            key = "ArrowRight" if target > cur else "ArrowLeft"
+            n = min(abs(target - cur), 120)
+            for _ in range(n):
+                kb.press(key)
+            self._wait(200)
+            if self._read_now(loc) == cur:
+                return
 
     def set_creative_sliders(self, values: dict) -> dict:
         """values: {"variety": 0, "style_influence": 75, "weirdness": 30}; khoá
@@ -952,22 +1037,17 @@ class SunoDriver:
                      beep: bool = False) -> None:
         self._log(msg)
         if beep:
-            # Kéo CỬA SỔ Suno lên trên cùng (bỏ thu nhỏ) để người dùng tự tick
-            # captcha ngay — chỉ đưa cửa sổ lên, KHÔNG bấm gì vào captcha.
-            from .window_focus import raise_page_window
-            how = raise_page_window(self.page)
-            if how != "foreground":
+            # Popup trên tool (+ bíp). Cửa sổ Suno đang ẨN → giữ ẩn tới khi người
+            # dùng bấm «Hiện trình duyệt»; đang hiện → kéo lên trước để tự tick
+            # captcha. Chỉ thao tác cửa sổ — KHÔNG bấm gì vào captcha.
+            from .browser_windows import attention
+            how = attention(self.page, msg, "Suno")
+            if how not in ("foreground", "popup"):
                 self._log(f"Đưa cửa sổ Suno lên trước: {how} (Windows chặn chiếm "
                           "tiêu điểm → nháy nút trên thanh tác vụ)")
         else:
             try:
                 self.page.bring_to_front()
-            except Exception:
-                pass
-        if beep:
-            try:
-                import winsound
-                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
             except Exception:
                 pass
         if on_human is not None:
@@ -1312,15 +1392,19 @@ class SunoDriver:
         last_err = ""
         while time.time() < deadline:
             try:
-                if song_id not in (self.page.url or ""):
+                if _song_page_id(self.page) != song_id:
                     self.page.goto(url, wait_until="domcontentloaded")
+                if suno_logged_out(self.page):
+                    raise SunoLoginRequired("Phiên Suno đã hết hạn khi mở bài gốc.")
                 self._wait(1500)
                 has_link = self.page.locator(
                     f"a[href*='/song/{song_id}']").count() > 0
                 has_more = self.page.locator(
                     "button[aria-label^='More options']").count() > 0
-                if has_link or has_more:
+                if _song_page_id(self.page) == song_id and (has_link or has_more):
                     return
+            except SunoLoginRequired:
+                raise
             except Exception as e:      # noqa: BLE001 — thử lại
                 last_err = str(e)
             self._wait(2000)
@@ -1453,7 +1537,7 @@ class SunoDriver:
         self._log("Studio đã load xong (single-track).")
 
     # ── LIVE bước 2: Export → Full Song → Go to Song ─────────────
-    def _studio_export_full_song(self, render_timeout_sec: int = 300) -> None:
+    def _studio_export_full_song(self, render_timeout_sec: int = 300) -> str:
         """Export (góc trên-phải) → Full Song → chờ 'Song Saved' → 'Go to Song'
         → chờ hết 'Preparing song for playback...'. Full Song (single-track)
         MIỄN PHÍ (chỉ Multitrack/stems mới tốn credit)."""
@@ -1492,21 +1576,23 @@ class SunoDriver:
         # self.page vẫn đứng ở /studio. Phải bắt tab mới rồi chuyển self.page
         # sang đó, nếu không sẽ không thấy nút ⋯ để tải WAV.
         context = self.page.context
+        original_page = self.page
+        old_tabs = list(context.pages)
+        original_url = _url(original_page)
         new_page = None
         try:
             with context.expect_page(timeout=60000) as info:
                 if not self._real_click(goto):
                     goto.click()
             new_page = info.value
-        except Exception:
-            # Không mở tab mới → có thể điều hướng cùng tab; thử tìm tab /song/.
-            for p in context.pages:
-                try:
-                    if "/song/" in (p.url or ""):
-                        new_page = p
-                        break
-                except Exception:
-                    pass
+        except Exception as exc:
+            if not _is_timeout(exc):
+                raise
+            # Chỉ nhận tab tạo sau thao tác này hoặc điều hướng trên đúng tab Studio.
+            new_page = next((p for p in context.pages
+                             if p not in old_tabs and _song_page_id(p)), None)
+            if new_page is None and _url(original_page) == original_url:
+                raise SunoUIChanged("Go to Song chưa mở bản vừa xuất.") from exc
         if new_page is not None and new_page is not self.page:
             self.page = new_page
             # Tab /studio (editor audio rất nặng) không còn dùng — đóng NGAY thay
@@ -1516,23 +1602,18 @@ class SunoDriver:
                       "(đã đóng tab Studio).")
         else:
             self._log("Đã bấm 'Go to Song' (không phát hiện tab mới).")
-        try:
-            self.page.wait_for_load_state("domcontentloaded", timeout=30000)
-        except Exception:
-            pass
-        try:
-            self.page.wait_for_url("**/song/**", timeout=30000)
-        except Exception:
-            self._wait(2000)
-
-        self._wait_preparing_done(render_timeout_sec)
+        self.page.wait_for_url("**/song/**", wait_until="commit", timeout=30000)
+        exported_id = _song_page_id(self.page)
+        if not exported_id:
+            raise SunoUIChanged("Không xác định được ID Suno của bản vừa xuất.")
+        return exported_id
 
     def _wait_preparing_done(self, timeout_sec: int = 300) -> None:
         """Chờ tới khi 'Preparing song for playback...' biến mất. Đợi nó XUẤT
         HIỆN ngắn trước (nếu có) rồi chờ tan; hết giờ vẫn tiếp tục (best-effort)."""
-        # Cho nó kịp xuất hiện (tối đa ~8s).
+        # Trang đã mở song và bước sau còn chờ menu. Dò ngắn khi trang đã sẵn sàng.
         appeared = query_first(self.page, self.sel.get("studio_preparing", []),
-                               timeout_ms=8000)
+                               timeout_ms=1500)
         if appeared is None:
             self._log("Không thấy 'Preparing song for playback' — coi như đã sẵn sàng.")
             return
@@ -1549,44 +1630,25 @@ class SunoDriver:
                   "vẫn thử tải tiếp.")
 
     # ── LIVE bước 3: ⋯ → Download → WAV trên trang bài đã render ──
-    def _download_wav_current(self, dest: Path, timeout_sec: int = 180) -> str:
-        """Tải WAV của bài đang hiển thị (sau 'Go to Song'). Bài render từ Studio
-        có song_id MỚI → lấy id từ URL để định vị ⋯ đúng bài."""
-        # Sau 'Go to Song' trang bài mới có thể mất kha khá thời gian mới render
-        # xong nút ⋯ (đặc biệt khi còn 'Preparing song for playback...'). Chờ URL
-        # ổn định rồi POLL tìm nút ⋯ thay vì bỏ cuộc ngay lần đầu.
-        try:
-            self.page.wait_for_url("**/song/**", timeout=45000)
-        except Exception:
-            pass
-
-        # Lấy id bài mới từ URL rồi ĐIỀU HƯỚNG LẠI tới trang bài "sạch"
-        # https://suno.com/song/<id> — trang này chỉ có 1-2 nút ⋯ (nút đầu tiên
-        # là của chính bài, mở menu có Download), trong khi tab do 'Go to Song'
-        # mở ra hiển thị cả danh sách (12 nút ⋯ dễ nhầm bài).
-        cur_id = None
-        try:
-            m = _UUID_RE.search(self.page.url or "")
-            cur_id = m.group(0) if m else None
-        except Exception:
-            cur_id = None
-        if cur_id:
-            try:
-                self.page.goto(f"https://suno.com/song/{cur_id}",
-                               wait_until="domcontentloaded")
-                self._wait(1500)
-            except Exception:
-                pass
+    def _download_wav_current(self, dest: Path, exported_id: str,
+                              timeout_sec: int = 180) -> str:
+        """Mở trang sạch của đúng bản export để tìm menu WAV của bài đó."""
+        response = self.page.goto(f"https://suno.com/song/{exported_id}",
+                                  wait_until="domcontentloaded", timeout=45000)
+        if response is not None and response.status in (404, 410):
+            raise _SunoExportMissing("Bản export Suno đã lưu không còn khả dụng.")
+        if suno_logged_out(self.page):
+            raise SunoLoginRequired("Phiên Suno đã hết hạn khi mở bản WAV.")
+        if _song_page_id(self.page) != exported_id:
+            raise SunoUIChanged("Suno điều hướng khỏi bài đã xuất; dừng để tránh tải nhầm.")
+        self._wait_preparing_done(timeout_sec)
 
         more = None
         deadline = time.time() + max(timeout_sec, 60)
         while time.time() < deadline:
-            try:
-                m = _UUID_RE.search(self.page.url or "")
-                cur_id = m.group(0) if m else cur_id
-            except Exception:
-                pass
-            more = self._locate_song_more(cur_id)
+            if _song_page_id(self.page) != exported_id:
+                raise SunoUIChanged("Tab Suno không còn hiển thị đúng bản xuất.")
+            more = self._locate_song_more(exported_id)
             if more is not None:
                 try:
                     if more.count() > 0 and more.is_visible():
@@ -1606,7 +1668,9 @@ class SunoDriver:
         for i in range(3):
             if i:
                 self._log("Menu ⋯ chưa có mục Download — mở lại.")
-                more = self._locate_song_more(cur_id) or more
+                if _song_page_id(self.page) != exported_id:
+                    raise SunoUIChanged("Tab Suno không còn hiển thị đúng bản xuất.")
+                more = self._locate_song_more(exported_id) or more
             self._dismiss_popups()
             if not self._real_click(more):
                 more.click()
@@ -1642,11 +1706,12 @@ class SunoDriver:
         return str(dest)
 
     def _capture_wav_click(self, button, dest: Path, timeout_sec: int) -> None:
-        context = self.page.context
+        page = self.page
         got: dict = {}
 
         def _is_wav(body: bytes) -> bool:
-            return len(body) > 44 and body[:4] == b"RIFF" and body[8:12] == b"WAVE"
+            return (len(body) > 44 and body[:4] == b"RIFF" and body[8:12] == b"WAVE"
+                    and int.from_bytes(body[4:8], "little") + 8 <= len(body))
 
         def _url_is_wav(url: str) -> bool:
             return (url or "").lower().split("?")[0].endswith(".wav")
@@ -1666,7 +1731,7 @@ class SunoDriver:
             if resp.status == 200:
                 body = resp.body()
                 if _is_wav(body):
-                    dest.write_bytes(body)
+                    _write_download_file(dest, body)
                     got["done"] = True
                     got["url"] = route.request.url.split("?")[0]
                     route.abort()
@@ -1681,8 +1746,8 @@ class SunoDriver:
             except Exception:
                 pass
 
-        context.route(_url_is_wav, _handler)
-        self.page.on("download", _on_download)
+        page.route(_url_is_wav, _handler)
+        page.on("download", _on_download)
         try:
             if not self._real_click(button):
                 button.click()
@@ -1693,11 +1758,11 @@ class SunoDriver:
             raise SunoError(f"Tải WAV thất bại: {type(e).__name__}: {e}") from e
         finally:
             try:
-                self.page.remove_listener("download", _on_download)
+                page.remove_listener("download", _on_download)
             except Exception:
                 pass
             try:
-                context.unroute(_url_is_wav, _handler)
+                page.unroute(_url_is_wav, _handler)
             except Exception:
                 pass
         if not got.get("done"):
@@ -1770,12 +1835,33 @@ class SunoDriver:
             raise SunoError("[DRY-RUN] download_wav bị chặn (không tải file).")
         dest = Path(dest_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if not _UUID_RE.fullmatch(song_id):
+            raise SunoError("ID bài Suno không hợp lệ.")
+        song_id = song_id.lower()
+        journal = dest.parent / "_studio_exports" / f"{song_id}.json"
+        try:
+            saved = json.loads(journal.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError, UnicodeError):
+            saved = {}
+        exported_id = saved.get("exported_song_id") if isinstance(saved, dict) else None
+        if (isinstance(exported_id, str) and _UUID_RE.fullmatch(exported_id)
+                and saved.get("source_song_id") == song_id
+                and exported_id.lower() != song_id):
+            self._log(f"Dùng lại bản Studio đã xuất cho {song_id[:8]}.")
+            try:
+                return self._download_wav_current(dest, exported_id.lower(), timeout_sec)
+            except _SunoExportMissing:
+                self._log(f"Bản xuất cũ của {song_id[:8]} không còn; xuất lại từ bài gốc.")
 
-        # render_timeout dựa theo timeout_sec nhưng nới rộng cho bước render.
         render_timeout = max(timeout_sec, 300)
         self._open_song_in_studio(song_id, load_timeout_sec=render_timeout)
-        self._studio_export_full_song(render_timeout_sec=render_timeout)
-        return self._download_wav_current(dest, timeout_sec=timeout_sec)
+        exported_id = self._studio_export_full_song(render_timeout_sec=render_timeout)
+        if exported_id == song_id:
+            raise SunoUIChanged("Go to Song trả về bài gốc thay vì bản xuất Studio.")
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        record = {"source_song_id": song_id, "exported_song_id": exported_id}
+        _write_download_file(journal, json.dumps(record).encode("utf-8"))
+        return self._download_wav_current(dest, exported_id, timeout_sec)
 
     # KHÔNG có đường tải MP3 / tải thường từ trang bài: kiểu tải đó bị trừ lượt Suno
     # (Premier 60/tháng). Mọi lần tải — production lẫn thử nghiệm — đều qua

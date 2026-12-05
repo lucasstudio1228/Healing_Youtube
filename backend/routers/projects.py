@@ -3,6 +3,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session, select
 
+from backend import project_settings
 from backend.database import get_session
 from backend.models import Mix, Project, Track
 from backend.schemas import (BatchCreate, BatchRunResponse,
@@ -58,6 +59,12 @@ def to_response(session: Session, project: Project) -> ProjectResponse:
         batch_id=getattr(project, "batch_id", None),
         mix_duration_minutes=project.mix_duration_minutes or 120.0,
         mix_crossfade_seconds=project.mix_crossfade_seconds or 5.0,
+        mix_sample_rate=project_settings.normalize_sample_rate(
+            getattr(project, "mix_sample_rate", 0)),
+        mix_bit_depth=project_settings.normalize_bit_depth(
+            getattr(project, "mix_bit_depth", 32)),
+        suno_settings=project_settings.normalize_suno_settings(
+            getattr(project, "suno_settings", "") or ""),
         channel_id=project.channel_id,
         effective_channel_id=channel.get("id"),
         effective_channel_name=channel.get("channel_name") or "",
@@ -203,8 +210,10 @@ def purge_project(project_id: int, session: Session = Depends(get_session)):
 @router.post("", response_model=ProjectResponse)
 def create_project(data: ProjectCreate, session: Session = Depends(get_session)):
     values = _ideas_to_english(data.model_dump())
-    values["instrument"] = _canonical_instrument(values.get("instrument", ""))
     values["music_style"] = (values.get("music_style") or "").strip()
+    # Mỗi bài 1 nhạc cụ / dàn giao hưởng: không bắt chọn nhạc cụ cố định.
+    values["instrument"] = _canonical_instrument(project_settings.resolve_lead_instrument(
+        values.get("instrument", ""), values["music_style"], values.get("suno_settings") or {}))
     _check_channel(session, values.get("channel_id"))
     from backend.video import channel_looks
     from backend.video import config as video_config
@@ -215,6 +224,8 @@ def create_project(data: ProjectCreate, session: Session = Depends(get_session))
         video_config.normalize_video_effects(values.get("video_effects") or {}),
         ensure_ascii=False)
     values["video_fps"] = video_config.normalize_video_fps(values.get("video_fps"))
+    values["suno_settings"] = project_settings.dump_suno_settings(
+        values.get("suno_settings") or {})
     project = Project(**values)
     session.add(project)
     session.commit()
@@ -229,15 +240,28 @@ def create_batch(data: BatchCreate):
     batch_id → chạy TUẦN TỰ trọn pipeline (Suno→Mix→Video→đăng nháp) cho từng cái.
     Cảnh báo ngân sách + xác nhận đã thực hiện ở phía UI trước khi gọi."""
     from backend import batch_service
+    instrument = project_settings.resolve_lead_instrument(
+        data.instrument, data.music_style,
+        data.suno_settings.model_dump() if data.suno_settings else {})
+    if not instrument:
+        raise HTTPException(422, "Chọn nhạc cụ chủ đạo (hoặc chọn «Mỗi bài 1 nhạc cụ» / "
+                                 "«Dàn nhạc giao hưởng»).")
     try:
         return batch_service.create_batch(
-            count=data.count, instrument=data.instrument,
+            count=data.count, instrument=instrument,
             music_style=data.music_style, video_style=data.video_style,
             theme=data.theme, target_tracks=data.target_tracks,
             intro_mode=data.intro_mode, cast_mode=data.cast_mode,
             max_create_actions=data.max_create_actions,
             channel_name=data.channel_name, channel_id=data.channel_id,
             mix_duration_minutes=data.mix_duration_minutes,
+            project_extra={
+                "mix_crossfade_seconds": data.mix_crossfade_seconds,
+                "mix_sample_rate": data.mix_sample_rate,
+                "mix_bit_depth": data.mix_bit_depth,
+                "suno_settings": project_settings.dump_suno_settings(
+                    data.suno_settings.model_dump() if data.suno_settings else {}),
+            },
             audio_only=data.audio_only,
             video_fps=data.video_fps,
             video_effects=(data.video_effects.model_dump() if data.video_effects else None),
@@ -252,9 +276,13 @@ def instrument_catalog():
     from backend.video import music_spec
     return {
         "instruments": music_spec.instrument_options(),
-        "genres": [{"key": g["key"], "label": g["label"],
-                    "bpm": list(g["bpm"]), "beatless": g["beatless"]}
+        "genres": [{"key": g["key"], "label": g["label"], "match": g["match"],
+                    "bpm": list(g["bpm"]), "beatless": g["beatless"],
+                    "rotation": music_spec.suggested_rotation("", g["key"], 5),
+                    "orchestra_solo": music_spec.orchestra_solo(g["key"])}
                    for g in music_spec.GENRES],
+        # Gợi ý BPM chậm / bình thường / nhanh theo thể loại (+ dàn giao hưởng).
+        "bpm_guide": project_settings.bpm_guide(),
     }
 
 
@@ -337,7 +365,8 @@ def update_project(project_id: int, data: ProjectUpdate,
     values = data.model_dump(exclude_unset=True)
     if "channel_id" in values:
         _check_channel(session, values["channel_id"])
-    for key in ("intro_mode", "cast_mode", "video_source", "video_fps", "video_effects"):
+    for key in ("intro_mode", "cast_mode", "video_source", "video_fps", "video_effects",
+                "mix_sample_rate", "mix_bit_depth", "suno_settings"):
         if key in values and values[key] is None:
             values.pop(key)                    # null = giữ nguyên lựa chọn cũ
     new_name = values.pop("name", None)
@@ -352,6 +381,8 @@ def update_project(project_id: int, data: ProjectUpdate,
             from backend.video import config as video_config
             value = json.dumps(video_config.normalize_video_effects(value),
                                ensure_ascii=False)
+        elif key == "suno_settings":
+            value = project_settings.dump_suno_settings(value)
         elif key == "instrument" and (value or "").strip() != (project.instrument or ""):
             # Chỉ chuẩn hoá khi THẬT SỰ đổi — giữ nguyên chuỗi cũ (vd lấy từ ánh xạ
             # kênh) để chữ ký hồ sơ prompt của project đã có ảnh không bị lệch.
@@ -423,6 +454,25 @@ def delete_project(project_id: int, permanent: bool = False,
     except (ProjectCleanupError, OSError) as exc:
         session.rollback()
         raise HTTPException(500, str(exc)) from exc
+
+
+@router.post("/organize-folders")
+def organize_folders(session: Session = Depends(get_session)):
+    """Xếp thư mục media mọi project về media/<YYYY-MM>/<YYYY-MM-DD tên (#id)>
+    (theo tool Cover nhạc). Chỉ chạy khi KHÔNG có tác vụ / lô nào đang chạy (dời
+    thư mục giữa chừng làm job mất file). Project có file đang mở → bỏ qua, báo
+    lại. Sao lưu DB trước khi dời (data/backups/)."""
+    from backend import batch_service
+    from backend.project_rename import backup_db, organize_media
+    from backend.routers.tasks import active_tasks
+    busy = active_tasks(session).get("tasks") or []
+    if busy or batch_service._active_batch_key():
+        raise HTTPException(409, "Đang có tác vụ hoặc lô chạy — đợi chạy xong (hoặc dừng hẳn) "
+                                 "rồi bấm sắp xếp lại.")
+    backup = backup_db(session)
+    result = organize_media(session)
+    result["db_backup"] = backup
+    return result
 
 
 @router.post("/bulk-delete")

@@ -103,6 +103,13 @@ def resolve_batch_config(overrides: Optional[dict] = None) -> dict:
     exclusions = (ov.get("exclusions") or "").strip() or preset["exclusions"]
     from backend.video.suno_prompt import _ensure_instrumental
     styles, exclusions = _ensure_instrumental(styles, exclusions)
+    target = int(ov.get("target_tracks", base.target_tracks))
+    keep_both = bool(ov.get("keep_both_songs", base.keep_both_songs))
+    # Số lượt Create cơ bản = đủ cho target (giữ cả 2 bài → nửa số bài, làm tròn
+    # lên). Giao diện/lô cũ gửi 15 → kẹp lại, không Create dư.
+    need = creates_needed(target, keep_both)
+    mca = int(ov.get("max_create_actions") or need)
+    mca = max(1, min(mca, need))
     # allow_bass/allow_drums=False → đảm bảo drums/bass nằm trong Exclusions
     # (Suno không có switch stem lúc tạo). Preset đã có sẵn; đây là chốt an toàn.
     cfg = {
@@ -115,7 +122,8 @@ def resolve_batch_config(overrides: Optional[dict] = None) -> dict:
                            (ov.get("styles") or "").strip() not in
                            {p["styles"].strip() for p in vconfig.SUNO_PRESETS.values()},
         "exclusions": exclusions,
-        "target_tracks": int(ov.get("target_tracks", base.target_tracks)),
+        "target_tracks": target,
+        "keep_both_songs": keep_both,
         "preferred_model": ov.get("preferred_model", base.preferred_model),
         "allow_model_fallback": bool(ov.get("allow_model_fallback",
                                             base.allow_model_fallback)),
@@ -138,8 +146,7 @@ def resolve_batch_config(overrides: Optional[dict] = None) -> dict:
             "preferred_duration_seconds_max", base.preferred_duration_seconds_max)),
         "minimum_duration_seconds": int(ov.get(
             "minimum_duration_seconds", base.minimum_duration_seconds)),
-        "max_create_actions": int(ov.get("max_create_actions",
-                                         base.max_create_actions)),
+        "max_create_actions": mca,
         "max_generation_credits": int(ov.get("max_generation_credits",
                                             base.max_generation_credits)),
         "max_new_song_downloads": int(ov.get("max_new_song_downloads",
@@ -153,6 +160,18 @@ def resolve_batch_config(overrides: Optional[dict] = None) -> dict:
         "audio_only": bool(ov.get("audio_only", False)),
     }
     return cfg
+
+
+def creates_needed(target: int, keep_both: bool) -> int:
+    """Số lượt Create cơ bản để đủ `target` bài: giữ cả 2 bài/lượt → ⌈target/2⌉
+    (15 bài → 8 lượt, dư 1 bài dự phòng miễn phí); cách cũ 1 bài/lượt → target."""
+    target = max(1, int(target))
+    return -(-target // 2) if keep_both else target
+
+
+def _keep(cfg: dict) -> int:
+    """Số bài giữ lại mỗi lượt Create. Batch cũ (config không có khoá) = 1 như cũ."""
+    return 2 if cfg.get("keep_both_songs") else 1
 
 
 def upgrade_plan_v2(cfg: dict, instrument: str, music_style: str) -> bool:
@@ -186,6 +205,12 @@ def prepare_batch_prompts(project: Project, cfg: dict, log=None) -> dict:
         context["music_styles"] = cfg["styles"] if cfg.get("styles_supplied") else ""
     brief = project_brief(project.id, project.name, json.dumps(context, ensure_ascii=False))
     if not cfg.get("prompt_plan"):
+        # Phối khí + BPM chọn khi tạo project (2026-12-01) — chốt vào cfg cùng plan.
+        from backend.project_settings import arrangement_of, music_hints
+        arr = arrangement_of(project)
+        hints = music_hints(project)
+        cfg.update(arrangement=arr["arrangement"], bpm=arr["bpm"],
+                   rotate_instruments=arr["rotate_instruments"])
         styles = cfg["styles"]
         if not cfg.get("styles_supplied"):
             from backend.core_bridge import get_api_config_from_db
@@ -196,7 +221,10 @@ def prepare_batch_prompts(project: Project, cfg: dict, log=None) -> dict:
             try:
                 result = generate_suno_styles(json.dumps(context, ensure_ascii=False),
                              pcfg, log=log,
-                             project_title=project.name, creative_brief=brief["music"])
+                             project_title=project.name, creative_brief=brief["music"],
+                             arrangement=arr["arrangement"], bpm=arr["bpm"],
+                             rotation=arr["rotate_instruments"],
+                             style_hint=hints["style"], exclude_hint=hints["exclude"])
             finally:
                 close_producer(pcfg)
             if not result:
@@ -208,11 +236,36 @@ def prepare_batch_prompts(project: Project, cfg: dict, log=None) -> dict:
                 cfg.update({k: int(v) for k, v in params.items()
                             if k in ("weirdness", "style_influence")})
                 cfg["suno_params_source"] = result.get("engine") or "ai"
-        cfg["styles"] = compose_project_styles(styles, brief["music"])
+        try:
+            cfg["styles"] = compose_project_styles(styles, brief["music"])
+        except ValueError:
+            # Styles đã gần 1000 ký tự → bỏ NGUYÊN câu signature project (không
+            # cắt giữa chừng); vẫn quá dài → báo lỗi như cũ.
+            cfg["styles"] = compose_project_styles(styles, "")
+            if log:
+                log("Styles đã dài gần 1000 ký tự → không ghép thêm signature project.")
         cfg["prompt_plan"] = build_suno_prompt_plan(cfg["styles"], cfg["exclusions"],
                                                    int(cfg["max_create_actions"]),
                                                    music_style=context.get("purpose", ""),
-                                                   instrument=context.get("instrument", ""))
+                                                   instrument=context.get("instrument", ""),
+                                                   arrangement=arr["arrangement"],
+                                                   rotation=arr["rotate_instruments"],
+                                                   bpm=arr["bpm"])
+        dropped = sorted({d for p in cfg["prompt_plan"] for d in p.get("shortened", ())})
+        if log and dropped:
+            names = {"background": "nền rất nhỏ (Background)", "signature": "signature project",
+                     "structure": "cấu trúc (Structure)"}
+            log("Prompt Suno vượt 1000 ký tự → đã bỏ nguyên câu phụ: "
+                + ", ".join(names.get(d, d) for d in dropped)
+                + " (giữ nguyên nhạc cụ, key, hợp âm, tempo, mix).")
+        if log and (arr["arrangement"] != "single" or arr["bpm"]):
+            names = {"rotate": "mỗi bài 1 nhạc cụ chủ đạo khác",
+                     "orchestral": "dàn nhạc giao hưởng"}.get(arr["arrangement"],
+                                                             "1 nhạc cụ chủ đạo")
+            leads = ", ".join(dict.fromkeys(p.get("instrument", "") for p in cfg["prompt_plan"]
+                                            if p.get("instrument")))
+            log(f"Phối khí: {names}{f' ({leads})' if leads else ''}; BPM: "
+                f"{arr['bpm'] or 'tự động theo thể loại'}.")
         cfg["creative_brief"] = brief
         cfg["creative_context"] = context
         cfg["prompt_workflow_version"] = PROMPT_WORKFLOW_VERSION
@@ -624,19 +677,22 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
 
     with _SunoBrowser(dry_run, log, debug_dir=staging / "_debug") as sb:
         driver = sb.open()
-
-        # ── PREFLIGHT ──
-        report("Mở Suno, kiểm tra đăng nhập…", 5)
-        _touch(session, batch, PREFLIGHT, "Preflight: mở Suno…")
-        driver.open_create_page()
+        keep = _keep(cfg)
+        needs_create = not dry_run and not _generated_enough(session, batch, target, keep)
         allowance: Optional[int] = None
-        credits = driver.read_credits()
-        if credits is not None:
-            log(f"Credits còn lại: {credits}.")
-            if not dry_run and credits < vconfig.SUNO.credits_per_create:
-                raise SunoBudgetError(
-                    f"Suno còn {credits} credit, 1 lượt Create (Max Mode) cần "
-                    f"{vconfig.SUNO.credits_per_create} — không tự mua thêm. Nạp credit rồi resume.")
+        credits = None
+
+        if dry_run or needs_create:
+            report("Mở Suno, kiểm tra đăng nhập…", 5)
+            _touch(session, batch, PREFLIGHT, "Preflight: mở Suno…")
+            driver.open_create_page()
+            credits = driver.read_credits()
+            if credits is not None:
+                log(f"Credits còn lại: {credits}.")
+                if needs_create and credits < vconfig.SUNO.credits_per_create:
+                    raise SunoBudgetError(
+                        f"Suno còn {credits} credit, 1 lượt Create (Max Mode) cần "
+                        f"{vconfig.SUNO.credits_per_create} — không tự mua thêm. Nạp credit rồi resume.")
 
         # Hạn mức TẢI (Suno từ 03/09/2026) chỉ áp cho tải THƯỜNG từ trang bài.
         # Production tải WAV qua Suno Studio (Export → Full Song → Download) — gói
@@ -653,17 +709,19 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
                 allowance = driver.read_download_allowance()
                 if allowance is not None:
                     log(f"Lượt tải Suno còn {allowance}, project cần thêm {need}.")
-                if allowance is not None and allowance < need:
+                if needs_create and allowance is not None and allowance < need:
                     raise SunoDownloadLimit(
                         f"Suno chỉ còn {allowance} lượt tải, cần {need} bài cho "
                         f"project — dừng TRƯỚC khi Create để không tốn credit. "
                         f"Chờ hạn mức làm mới hoặc tự mua thêm lượt tải trên "
                         f"suno.com/account rồi Resume.")
-                driver.open_create_page()
+                if needs_create:
+                    driver.open_create_page()
 
         # ── Cấu hình form (an toàn cho dry-run) ──
-        report("Cấu hình Advanced / model / styles…", 12)
-        _configure_create_form(driver, cfg, dry_run)
+        if dry_run or needs_create:
+            report("Cấu hình Advanced / model / styles…", 12)
+            _configure_create_form(driver, cfg, dry_run)
 
         if dry_run:
             report("DRY-RUN xong: đã điền form & đọc trạng thái, KHÔNG tạo/tải.",
@@ -674,8 +732,13 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
 
         # ══════════ LIVE ══════════
         # ── GENERATING ──
-        _generate_until_target(session, batch, cfg, driver, target,
-                               report, log)
+        if needs_create:
+            _generate_until_target(session, batch, cfg, driver, target, report, log)
+        else:
+            # A crash can occur after saving the last song ID and before selecting it.
+            if keep > 1:
+                _mark_selection(session, batch, target, keep=keep)
+            log("Batch đã có đủ ID bài Suno. Tiếp tục tải và kiểm WAV.")
 
         # ── DOWNLOADING + VALIDATING ──
         try:
@@ -697,10 +760,10 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
             return _summary(session, batch, dry_run=False, credits=credits)
 
         # ── READY_FOR_IMPORT → IMPORTED (publish cả batch 1 lần) ──
-        report("Đủ 15 WAV hợp lệ — import vào project…", 90)
+        report(f"Đủ {target} WAV hợp lệ — import vào project…", 90)
         _touch(session, batch, READY_FOR_IMPORT, "Sẵn sàng import.")
         _import_validated_tracks(session, batch, log)
-        _touch(session, batch, IMPORTED, "Đã import 15 track vào project.")
+        _touch(session, batch, IMPORTED, f"Đã import {target} track vào project.")
 
     # ── auto-continue workflow (ngoài browser session) ──
     # 15 WAV đã import → tự động chạy Mix (Audio) trên chính project này, và ép
@@ -711,8 +774,8 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
     if cfg.get("auto_continue_workflow", True):
         audio_only = bool(cfg.get("audio_only"))
         _touch(session, batch, DOWNSTREAM_RUNNING,
-               "Tự chạy tiếp: Mix 15 track (chỉ Audio — không dựng video)…" if audio_only
-               else "Tự chạy tiếp: Mix 15 track → render Video…")
+               "Tự chạy tiếp: Mix (chỉ Audio — không dựng video)…" if audio_only
+               else "Tự chạy tiếp: Mix → render Video…")
         try:
             from backend.routers.mixes import start_mix_for_project
             mix_id = start_mix_for_project(batch.project_id, force_video=not audio_only,
@@ -895,9 +958,11 @@ def _generate_until_target(session, batch, cfg, driver: SunoDriver, target,
     plan = cfg.get("prompt_plan") or []
     songs_per_req = _ASSUMED_SONGS_PER_REQUEST
     run_times: list[datetime] = []
-    # Mỗi Create chỉ lấy 1 bài (2 bài na ná) → đếm theo bài ĐÃ CHỌN, không đếm
-    # tổng candidate. Cần đủ `target` lượt Create khác nhau mới đủ `target` bài.
-    while _count(session, batch, selected=True) < target:
+    keep = _keep(cfg)
+    # Cách cũ (keep=1): mỗi Create chỉ lấy 1 bài → đếm theo bài ĐÃ CHỌN, cần đủ
+    # `target` lượt. keep=2: lấy cả 2 bài → đếm theo bài ĐÃ CÓ (bài lỗi sau khi
+    # tải được bù ở _refill_pairs, không Create thêm ở đây khi resume).
+    while not _generated_enough(session, batch, target, keep):
         if batch.create_actions_used < max_creates:
             plan_idx = batch.create_actions_used
             req_id = f"req{batch.create_actions_used + 1}"
@@ -906,6 +971,13 @@ def _generate_until_target(session, batch, cfg, driver: SunoDriver, target,
             # của lượt đó, tính vào hạn mức lượt thay thế (không đốt vô hạn).
             lost = _lost_requests(session, batch, max_creates)
             extra_used = batch.create_actions_used - max_creates
+            if keep > 1 and not lost and _count(session, batch, selected=True):
+                # Giữ cả 2 bài: có lượt chỉ ra 1 bài → để bước tải bù phần thiếu
+                # (_refill_pairs: bài dư trước, Create bù sau, có trần riêng).
+                log(f"Hết {max_creates} lượt Create cơ bản, có "
+                    f"{_count(session, batch, selected=True)}/{target} bài — "
+                    f"phần thiếu sẽ bù sau khi tải.")
+                break
             if not lost or extra_used >= max_extra:
                 raise SunoBudgetError(
                     f"Chạm trần max_create_actions={max_creates} (+{extra_used}/"
@@ -950,7 +1022,7 @@ def _generate_until_target(session, batch, cfg, driver: SunoDriver, target,
 
         for ns in new_songs:
             _record_candidate(session, batch, ns, req_id)
-        _mark_selection(session, batch, target)
+        _mark_selection(session, batch, target, keep=keep)
         report(f"Đã chọn {_count(session, batch, selected=True)}/{target} bài "
                f"(qua {batch.create_actions_used} lượt Create).",
                min(60, 20 + _count(session, batch, selected=True) * 3))
@@ -973,9 +1045,11 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
     passes = max(1, int(cfg.get("download_passes", 3)))
     retry_wait = float(cfg.get("download_retry_wait_sec", 60))
 
-    known_hashes = {c.sha256 for c in
-                    session.exec(select(SunoCandidate).where(
-                        SunoCandidate.sha256 != None)).all() if c.sha256}  # noqa: E711
+    hash_owners: dict[str, set[int]] = {}
+    for digest, candidate_id in session.exec(select(SunoCandidate.sha256, SunoCandidate.id)
+                                            .where(SunoCandidate.sha256 != None)):  # noqa: E711
+        if digest:
+            hash_owners.setdefault(digest, set()).add(candidate_id)
     # max_dl: trần tải cho bài ĐÃ CHỌN. Bài dự phòng/bài của lượt Create thay
     # thế được cộng thêm trần riêng khi dùng tới (trước đây 15 bài chọn tải xong
     # là chạm trần 15 → bài dự phòng không bao giờ tải được).
@@ -986,14 +1060,14 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
                                   selected=True),
              "driver": driver, "reopens": 0, "probes": 0, "max_dl": max_dl,
              # Hạn mức tải Suno (None = không rõ): mọi lần tải (cả probe) trừ 1.
-             "allowance": allowance, "used": 0,
+             "allowance": allowance, "used": 0, "network_attempts": 0,
              "tried": set(), "qc": _make_instrument_qc(session, batch, cfg, log)}
     max_reopens = int(cfg.get("max_browser_reopens", 5))
     gap = cfg.get("download_gap_sec", (8.0, 20.0))
 
-    # Bài vừa Create xong vẫn đang render — tải ngay thì Studio chưa có
-    # 'Open in Studio' / bản đầy đủ. Chờ tới khi bài MỚI NHẤT đủ tuổi.
-    _wait_newest_song_age(session, batch, cfg, log, report)
+    # Chỉ chờ render trước lần tải qua mạng đầu tiên. File dùng lại trên đĩa
+    # không phụ thuộc trạng thái render của những bài khác.
+    waited_for_render = False
 
     def _too_short(c: SunoCandidate) -> bool:
         """WAV đã tải đủ (bài render xong) mà vẫn < minimum → tải lại vô ích."""
@@ -1014,13 +1088,33 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
                 out.append(c)
         return out
 
+    def _reusable_wav(dest: Path, known_hashes: set[str]):
+        try:
+            if not dest.is_file():
+                return None
+            result = suno_verify.verify_wav(
+                dest, minimum_duration_seconds=minimum,
+                known_hashes=known_hashes)
+            return result if result.valid else None
+        except Exception:       # noqa: BLE001 — file dở/khoá → tải lại như cũ
+            return None
+
     def _try_one(c: SunoCandidate, probe: bool = False) -> bool:
         """True nếu bài này đã có WAV hợp lệ sau lần thử này.
         probe=True: tải bản thứ 2 của cùng lượt Create chỉ để so độ dài — tính
         vào trần riêng (tối đa 1 bản/lượt Create), không ăn vào max_dl."""
+        nonlocal waited_for_render
+        old_digest = c.sha256
+        previous_status = c.download_status
+        safe = "".join(ch for ch in (c.title or c.song_id)
+                       if ch.isalnum() or ch in " _-")[:60].strip()
+        dest = staging / f"{safe or c.song_id}_{c.song_id[:8]}.wav"
+        known_hashes = {digest for digest, owners in hash_owners.items()
+                        if owners and (digest != old_digest or len(owners) > 1)}
+        reusable = _reusable_wav(dest, known_hashes)
         left = (None if state["allowance"] is None
                 else state["allowance"] - state["used"])
-        if probe:
+        if reusable is None and probe:
             if state["probes"] >= target + int(cfg.get("max_replacement_creates", 5)):
                 return False
             # Bản so sánh chỉ là "tốt hơn nếu được" → không bao giờ ăn vào lượt tải
@@ -1030,26 +1124,38 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
                     f"Suno — giữ cho bài chính.")
                 return False
             state["probes"] += 1
-        elif left is not None and left <= 0:
+        elif reusable is None and left is not None and left <= 0:
             raise SunoDownloadLimit(
                 "Suno: đã dùng hết lượt tải của gói trong lần chạy này — dừng, "
                 "chờ hạn mức làm mới hoặc tự mua thêm lượt tải rồi Resume.")
-        elif state["downloaded"] >= state["max_dl"]:
+        elif (reusable is None and previous_status != "downloaded"
+              and state["downloaded"] >= state["max_dl"]):
             log(f"Chạm trần max_new_song_downloads={state['max_dl']} — dừng tải thêm.")
             return False
-        safe = "".join(ch for ch in (c.title or c.song_id)
-                       if ch.isalnum() or ch in " _-")[:60].strip()
-        dest = staging / f"{safe or c.song_id}_{c.song_id[:8]}.wav"
         state["tried"].add(c.song_id)
-        c.download_status = "downloading"
-        session.add(c); session.commit()
         drv: SunoDriver = state["driver"]
+        # Học từ tool Cover nhạc (2026-11-30): WAV ĐÚNG ID đã nằm sẵn trong staging
+        # (resume, hoặc lượt trước trình duyệt sập NGAY SAU khi ghi xong) và hợp lệ
+        # → dùng lại, không mở Studio tải lại. Tên file chứa song_id[:8] + staging
+        # riêng từng batch → không nhận nhầm bài khác.
+        path = None
+        attempted_download = False
+        if reusable is not None:
+            path = str(dest)
+            log(f"Dùng lại WAV đã tải trước đó: {dest.name} (đúng ID {c.song_id[:8]}, "
+                f"không tải lại).")
         try:
-            path = drv.download_wav(c.song_id, dest, timeout_sec=240)
-            state["used"] += 1
-            if not probe:
-                state["downloaded"] += 1
-        except (OperationCancelled, SunoDownloadLimit):
+            if path is None:
+                if not waited_for_render:
+                    _wait_newest_song_age(session, batch, cfg, log, report)
+                    waited_for_render = True
+                c.download_status = "downloading"
+                session.add(c); session.commit()
+                state["network_attempts"] += 1
+                attempted_download = True
+                path = drv.download_wav(c.song_id, dest, timeout_sec=240)
+                state["used"] += 1
+        except (OperationCancelled, SunoDownloadLimit, SunoLoginRequired):
             # Hết lượt tải: lỗi của TÀI KHOẢN, không phải của bài → giữ pending
             # và dừng cả lô (INSUFFICIENT_DOWNLOAD_ALLOWANCE), resume sau.
             c.download_status = "pending"
@@ -1060,25 +1166,38 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
                 c.download_status = "pending"
                 session.add(c); session.commit()
                 raise
-            if _is_browser_closed(e):
+            closed = _is_browser_closed(e)
+            reusable = _reusable_wav(dest, known_hashes) if attempted_download else None
+            if reusable is not None:
+                # Lỗi có thể xảy ra sau khi đã ghi WAV, kể cả lỗi dọn kết nối.
+                path = str(dest)
+                state["used"] += 1
+                log(f"Lượt tải báo lỗi nhưng WAV đã hoàn chỉnh: "
+                    f"{dest.name} — giữ file, không tải lại.")
+            elif closed:
                 # Lỗi của TRÌNH DUYỆT, không phải của bài → không tính là hỏng.
                 c.download_status = "pending"
                 c.download_error = None
                 session.add(c); session.commit()
                 raise _BrowserClosed(str(e)) from e
-            c.download_status = "failed"
-            c.download_error = str(e)
-            session.add(c); session.commit()
-            log(f"Tải WAV lỗi ({c.song_id}): {e}")
-            return False
+            else:
+                c.download_status = "failed"
+                c.download_error = str(e)
+                session.add(c); session.commit()
+                log(f"Tải WAV lỗi ({c.song_id}): {e}")
+                return False
         finally:
-            drv.close_extra_tabs()
+            if attempted_download:
+                drv.close_extra_tabs()
 
         # Xác thực kỹ thuật (KHÔNG tiêu credit) — WAV thật, đủ dài, không im lặng.
-        res = suno_verify.verify_wav(path, minimum_duration_seconds=minimum,
-                                     known_hashes=known_hashes)
+        res = reusable or suno_verify.verify_wav(path, minimum_duration_seconds=minimum,
+                                                known_hashes=known_hashes)
+        if not probe and previous_status != "downloaded":
+            state["downloaded"] += 1
         c.wav_path = path
         c.download_status = "downloaded"
+        c.download_error = None
         c.sha256 = res.sha256
         c.verified_duration_seconds = res.duration_seconds
         c.verified_sample_rate = res.sample_rate
@@ -1087,12 +1206,14 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
         if res.valid:
             c.validation_status = "valid"
             c.validation_error = None
-            if res.sha256:
-                known_hashes.add(res.sha256)
         else:
             c.validation_status = "invalid"
             c.validation_error = res.reason
             log(f"WAV không hợp lệ ({c.song_id}): {res.reason}")
+        if old_digest in hash_owners:
+            hash_owners[old_digest].discard(c.id)
+        if res.sha256:
+            hash_owners.setdefault(res.sha256, set()).add(c.id)
         session.add(c); session.commit()
         _sync_counters(session, batch)
         report(f"Tải+kiểm {state['downloaded']} WAV "
@@ -1104,6 +1225,7 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
         """_try_one + tự mở lại trình duyệt nếu nó sập giữa chừng (rồi thử lại
         đúng bài đó). Hết lượt mở lại → dừng ở WAITING_FOR_HUMAN (không đốt bài)."""
         while True:
+            network_before = state["network_attempts"]
             try:
                 ok = _try_one(c, probe=probe)
             except _BrowserClosed as e:
@@ -1120,7 +1242,8 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
                     raise _BrowserGaveUp(f"{e2} — dừng để kiểm tra.") from e2
                 continue
             # Giãn nhịp giữa các bài như người thao tác.
-            cancellable_sleep(random.uniform(*gap))
+            if state["network_attempts"] > network_before:
+                cancellable_sleep(random.uniform(*gap))
             return ok
 
     for attempt in range(1, passes + 1):
@@ -1138,18 +1261,19 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
             _attempt(c)
 
     # ── Vẫn thiếu → đôn spare cùng request (đã tạo sẵn, không tốn credit) ──
+    keep = _keep(cfg)
     still = _pending()
     if still:
         for c in still:
-            spare = session.exec(
-                select(SunoCandidate).where(
-                    SunoCandidate.batch_id == batch.id,
-                    SunoCandidate.request_id == c.request_id,
-                    SunoCandidate.selected == False)).first()   # noqa: E712
+            spare = _spare_for(session, batch, c, keep, state["tried"])
             if _skip_spare(spare, state["tried"]):
+                if keep > 1 and c.validation_status == "invalid":
+                    # Không còn bài dự phòng → bỏ bài lỗi; _refill_pairs Create bù.
+                    c.selected, c.is_spare = False, False
+                    session.add(c); session.commit()
                 continue
-            log(f"Đôn bài dự phòng {spare.song_id[:8]} thay cho "
-                f"{c.song_id[:8]} (cùng lượt Create {c.request_id}).")
+            log(f"Đôn bài dự phòng {spare.song_id[:8]} ({spare.request_id}) thay "
+                f"cho {c.song_id[:8]} ({c.request_id}).")
             c.selected, c.is_spare = False, True
             spare.selected, spare.is_spare = True, False
             session.add(c); session.add(spare); session.commit()
@@ -1160,9 +1284,13 @@ def _download_and_validate(session, batch, cfg, driver: SunoDriver, target,
     _prefer_duration(session, batch, cfg, _attempt, log, tried=state["tried"],
                      qc=state["qc"])
 
-    # ── Cả 2 bài của 1 lượt Create đều lỗi → bỏ lượt đó, Create bài thay thế ──
     try:
-        _replace_dead_creates(session, batch, cfg, state, _attempt, report, log)
+        if keep > 1:
+            # Giữ cả 2 bài: thiếu bài nào (bài lỗi) → bài dự phòng rồi Create bù.
+            _refill_pairs(session, batch, cfg, state, _attempt, target, report, log)
+        else:
+            # Cả 2 bài của 1 lượt Create đều lỗi → bỏ lượt đó, Create bài thay thế.
+            _replace_dead_creates(session, batch, cfg, state, _attempt, report, log)
     finally:
         if state["qc"] is not None:
             state["qc"].release()
@@ -1259,37 +1387,10 @@ def _replace_dead_creates(session, batch, cfg, state, attempt, report, log) -> N
         if not 0 <= idx < len(plan):
             log(f"Không tìm thấy prompt cho {req} — bỏ qua Create thay thế.")
             return
-        drv: SunoDriver = state["driver"]
-        try:
-            credits = drv.read_credits()
-            if credits is not None and credits <= 0:
-                log("Hết credit Suno — không Create thay thế (không tự mua thêm).")
-                return
-            drv.open_create_page()
-            _configure_create_form(drv, cfg, dry_run=False)
-            _pace_create(report)
-            before = drv.snapshot_song_ids()
-            drv.fill_styles(plan[idx]["styles"])
-            drv.fill_exclusions(plan[idx]["exclusions"])
-            batch.create_actions_used += 1
-            new_req = f"req{batch.create_actions_used}:p{idx + 1}"
-            _touch(session, batch, GENERATING,
-                   f"Create thay thế cho {req} ({new_req})…")
-            new_songs = _create_and_wait(session, batch, drv, before, credits,
-                                         _ASSUMED_SONGS_PER_REQUEST, report, log)
-        except Exception as e:      # noqa: BLE001
-            if type(e).__name__ == "JobCancelled" or isinstance(e, SunoCaptchaRequired):
-                raise
-            if _is_browser_closed(e):
-                raise _BrowserGaveUp(
-                    f"Trình duyệt Suno sập khi Create thay thế — dừng để kiểm tra. ({e})"
-                ) from e
-            log(f"Create thay thế cho {req} lỗi: {e}")
+        made = _create_extra(session, batch, cfg, state, idx, req, report, log)
+        if made is None:
             return
-        if not new_songs:
-            log(f"Create thay thế {new_req}: chưa thấy bài mới sau 300s.")
-            return
-        cands = [_record_candidate(session, batch, ns, new_req) for ns in new_songs]
+        new_req, cands = made
         for i, c in enumerate(cands):
             c.selected, c.is_spare = (i == 0), (i != 0)
             session.add(c)
@@ -1313,6 +1414,167 @@ def _replace_dead_creates(session, batch, cfg, state, attempt, report, log) -> N
         _prefer_duration(session, batch, cfg, attempt, log, requests={new_req},
                          qc=state.get("qc"))
         # Nếu cả 2 bài thay thế cũng lỗi → vòng lặp tự thấy lượt chết mới.
+
+
+def _create_extra(session, batch, cfg, state, idx: int, why: str, report, log):
+    """Create THÊM 1 lượt bằng đúng prompt #idx+1 (cộng vào create_actions_used).
+    Trả (request_id mới, [candidate]) hoặc None nếu không Create được (đã log)."""
+    plan = cfg.get("prompt_plan") or []
+    drv: SunoDriver = state["driver"]
+    try:
+        credits = drv.read_credits()
+        if credits is not None and credits <= 0:
+            log("Hết credit Suno — không Create thay thế (không tự mua thêm).")
+            return None
+        drv.open_create_page()
+        _configure_create_form(drv, cfg, dry_run=False)
+        _pace_create(report)
+        before = drv.snapshot_song_ids()
+        drv.fill_styles(plan[idx]["styles"])
+        drv.fill_exclusions(plan[idx]["exclusions"])
+        batch.create_actions_used += 1
+        new_req = f"req{batch.create_actions_used}:p{idx + 1}"
+        _touch(session, batch, GENERATING,
+               f"Create thay thế cho {why} ({new_req})…")
+        new_songs = _create_and_wait(session, batch, drv, before, credits,
+                                     _ASSUMED_SONGS_PER_REQUEST, report, log)
+    except Exception as e:      # noqa: BLE001
+        if type(e).__name__ == "JobCancelled" or isinstance(e, SunoCaptchaRequired):
+            raise
+        if _is_browser_closed(e):
+            raise _BrowserGaveUp(
+                f"Trình duyệt Suno sập khi Create thay thế — dừng để kiểm tra. ({e})"
+            ) from e
+        log(f"Create thay thế cho {why} lỗi: {e}")
+        return None
+    if not new_songs:
+        log(f"Create thay thế {new_req}: chưa thấy bài mới sau 300s.")
+        return None
+    return new_req, [_record_candidate(session, batch, ns, new_req) for ns in new_songs]
+
+
+def _usable(c: SunoCandidate) -> bool:
+    return c.validation_status != "invalid" and c.download_status != "discarded"
+
+
+def _pair_spares(session, batch, exclude: Optional[set] = None) -> list[SunoCandidate]:
+    """Chế độ giữ cả 2 bài: bài CHƯA chọn còn dùng được của MỌI lượt Create (bài
+    thứ 16 của lượt cuối, bài bị đổi ra vì lẫn nhạc cụ…). Bài đã tải hợp lệ xếp
+    trước (0 lượt tải), rồi theo thứ tự tạo."""
+    exclude = exclude or set()
+    out = [c for g in _request_groups(session, batch).values() for c in g
+           if not c.selected and _usable(c) and c.id not in exclude]
+    out.sort(key=lambda c: not (c.validation_status == "valid" and c.wav_path
+                                and Path(c.wav_path).exists()))
+    return out
+
+
+def _spare_for(session, batch, c: SunoCandidate, keep: int,
+               tried: Optional[set] = None) -> Optional[SunoCandidate]:
+    """Bài dự phòng (0 credit) cho bài đang chọn `c`. keep=1: bản còn lại của
+    CÙNG lượt Create (như cũ). keep=2: bản cùng lượt nếu còn rảnh, không thì
+    bài dư của lượt khác."""
+    same = session.exec(
+        select(SunoCandidate).where(
+            SunoCandidate.batch_id == batch.id,
+            SunoCandidate.request_id == c.request_id,
+            SunoCandidate.selected == False)).first()   # noqa: E712
+    if keep <= 1:
+        return same
+    if same is not None and same.id != c.id and not _skip_spare(same, tried):
+        return same
+    return next((sp for sp in _pair_spares(session, batch, {c.id})
+                 if not _skip_spare(sp, tried)), None)
+
+
+def _generated_enough(session, batch, target: int, keep: int) -> bool:
+    """Vòng Create đã đủ bài chưa. keep=1: đủ `target` bài ĐÃ CHỌN. keep=2: đủ
+    `target` bài ĐÃ CÓ (chưa loại) — bài hỏng phát hiện lúc tải được bù riêng."""
+    if keep <= 1:
+        return _count(session, batch, selected=True) >= target
+    have = [c for g in _request_groups(session, batch).values() for c in g]
+    return len(have) >= target
+
+
+def _refill_pairs(session, batch, cfg, state, attempt, target: int,
+                  report, log) -> None:
+    """Chế độ giữ cả 2 bài: còn thiếu bài đã chọn (bài ngắn/hỏng bị bỏ) →
+    1) đôn bài dư đã có (0 credit), 2) hết bài dư → Create bù bằng ĐÚNG prompt
+    của bài lỗi (tối đa `max_replacement_creates` lượt/batch). Bài mới lấy đủ
+    số còn thiếu, bài dư còn lại làm dự phòng."""
+    from collections import Counter
+    max_extra = int(cfg.get("max_replacement_creates", 5))
+    base_budget = int(cfg.get("max_create_actions", 15))
+    plan = cfg.get("prompt_plan") or []
+
+    def _ok(c: SunoCandidate) -> bool:
+        session.refresh(c)
+        if c.validation_status == "valid" and c.wav_path and Path(c.wav_path).exists():
+            return True
+        if c.validation_status == "invalid":
+            c.selected, c.is_spare = False, False      # bài lỗi: trả chỗ
+            session.add(c); session.commit()
+        return False
+
+    while True:
+        short = target - _count(session, batch, selected=True)
+        if short <= 0:
+            return
+        spare = next((sp for sp in _pair_spares(session, batch)
+                      if not _skip_spare(sp, state["tried"])), None)
+        if spare is not None:
+            log(f"Còn thiếu {short} bài — dùng bài dư {spare.song_id[:8]} "
+                f"({spare.request_id}, 0 credit).")
+            spare.selected, spare.is_spare = True, False
+            session.add(spare); session.commit()
+            if not (spare.validation_status == "valid" and spare.wav_path
+                    and Path(spare.wav_path).exists()):
+                state["max_dl"] += 1
+                attempt(spare)
+            _ok(spare)
+            continue
+        used = max(0, batch.create_actions_used - base_budget)
+        if used >= max_extra:
+            log(f"Đã dùng hết {max_extra} lượt Create bù — còn thiếu {short} bài, "
+                f"cần kiểm tra thủ công.")
+            return
+        left = (None if state.get("allowance") is None
+                else state["allowance"] - state.get("used", 0))
+        if left is not None and left < 1:
+            raise SunoDownloadLimit(
+                "Suno: hết lượt tải — không Create bài thay thế (bài mới không tải "
+                "về được). Chờ hạn mức làm mới hoặc tự mua thêm lượt tải rồi Resume.")
+        rows = [c for g in _request_groups(session, batch).values() for c in g]
+        # Prompt của bài lỗi chưa được bù (đếm theo prompt) — giữ đúng bản sắc
+        # bài bị thiếu; không còn thì xoay vòng plan.
+        bad = Counter(_plan_index(c.request_id) for c in rows
+                      if c.validation_status == "invalid")
+        done = Counter(_plan_index(r) for r in {c.request_id for c in rows}
+                       if ":p" in r)
+        todo = [i for i in sorted(bad) if bad[i] > done[i]]
+        idx = todo[0] if todo else batch.create_actions_used % max(1, len(plan))
+        if not 0 <= idx < len(plan):
+            log(f"Không tìm thấy prompt #{idx + 1} — bỏ qua Create bù.")
+            return
+        log(f"Còn thiếu {short} bài, hết bài dư — Create bù bằng prompt #{idx + 1} "
+            f"({used + 1}/{max_extra}).")
+        made = _create_extra(session, batch, cfg, state, idx,
+                             f"{short} bài còn thiếu", report, log)
+        if made is None:
+            return
+        new_req, cands = made
+        for i, c in enumerate(cands):
+            c.selected, c.is_spare = (i < short), (i >= short)
+            session.add(c)
+        session.commit()
+        _sync_counters(session, batch)
+        _touch(session, batch, DOWNLOADING, f"Tải bài bù {new_req}…")
+        _wait_newest_song_age(session, batch, cfg, log, report)
+        for c in cands[:short]:
+            state["max_dl"] += 1
+            attempt(c)
+            _ok(c)
+        # Bài mới còn lỗi → vòng sau thấy thiếu: dùng bản dư của lượt này trước.
 
 
 def _duration_off(d: float, lo: float, hi: float, tol: float = 5.0) -> float:
@@ -1348,7 +1610,26 @@ def _make_instrument_qc(session, batch, cfg, log):
     except Exception as e:      # noqa: BLE001 — thiếu numpy/librosa… không chặn lô
         log(f"Bỏ qua chấm nhạc cụ (không nạp được module: {e}).")
         return None
-    if not instrument_qc.lead_families(instrument):
+    # Phối khí (2026-12-01): dàn giao hưởng = nhiều nhạc cụ là ĐÚNG ý → không chấm;
+    # mỗi bài 1 nhạc cụ → chấm theo lead của CHÍNH lượt Create đó (prompt_plan).
+    arrangement = cfg.get("arrangement") or "single"
+    if arrangement == "orchestral":
+        log("Phối khí dàn nhạc giao hưởng — bỏ qua chấm «đúng 1 nhạc cụ chính».")
+        return None
+    plan = cfg.get("prompt_plan") or []
+
+    def lead_of(c: SunoCandidate) -> str:
+        if arrangement != "rotate":
+            return instrument
+        try:
+            item = plan[_plan_index(c.request_id or "")]
+        except (ValueError, IndexError):
+            return instrument
+        return item.get("instrument") or instrument
+
+    leads = ({p.get("instrument") or instrument for p in plan} if arrangement == "rotate"
+             else {instrument})
+    if not any(instrument_qc.lead_families(x) for x in leads):
         return None
     if not instrument_qc.available():
         log("Bỏ qua chấm nhạc cụ: thiếu trọng số PANNs (~/panns_data) hoặc "
@@ -1362,8 +1643,11 @@ def _make_instrument_qc(session, batch, cfg, log):
             return cache[c.song_id]
         if broken["on"] or not c.wav_path or not Path(c.wav_path).exists():
             return None
+        lead = lead_of(c)
+        if not instrument_qc.lead_families(lead):
+            return None
         try:
-            r = instrument_qc.analyze(c.wav_path, instrument, style)
+            r = instrument_qc.analyze(c.wav_path, lead, style)
         except Exception as e:  # noqa: BLE001
             if type(e).__name__ == "JobCancelled":
                 raise
@@ -1414,6 +1698,7 @@ def _prefer_duration(session, batch, cfg, attempt, log,
     rồi giữ bản tốt hơn theo `_swap_reason`."""
     lo = float(cfg.get("preferred_duration_seconds_min") or 0)
     hi = float(cfg.get("preferred_duration_seconds_max") or 0)
+    keep = _keep(cfg)
     if not (lo and hi and hi >= lo):
         if qc is None:
             return
@@ -1431,16 +1716,18 @@ def _prefer_duration(session, batch, cfg, attempt, log,
         off = _duration_off(d, lo, hi) if hi else 0.0
         if off == 0 and (q is None or q["clean"]):
             continue
-        spare = session.exec(
-            select(SunoCandidate).where(
-                SunoCandidate.batch_id == batch.id,
-                SunoCandidate.request_id == c.request_id,
-                SunoCandidate.selected == False)).first()    # noqa: E712
+        # keep=2: cả 2 bản cùng lượt đều đã chọn → so với bài dư (nếu còn).
+        spare = _spare_for(session, batch, c, keep, tried)
         # Bản còn lại đã tải mà lỗi → không tải lại lần nữa.
         if _skip_spare(spare, tried):
             continue
         have = (spare.validation_status == "valid" and spare.wav_path
                 and Path(spare.wav_path).exists())
+        if not have and keep > 1:
+            # Giữ cả 2 bài (2026-11-30): mỗi bài HỢP LỆ đều được dùng → độ dài /
+            # nhạc cụ chỉ là ưu tiên mềm, KHÔNG tải thêm bài dư để so (người dùng
+            # thấy «tải 30/15 WAV»). Chỉ đổi nếu bài dư đã có sẵn trên đĩa.
+            continue
         if not have:
             why = (f"dài {d:.0f}s (ngoài {lo:.0f}-{hi:.0f}s)" if off
                    else "lẫn nhạc cụ khác")
@@ -1485,10 +1772,32 @@ def _record_candidate(session, batch, ns: NewSong, req_id: str) -> SunoCandidate
     return c
 
 
-def _mark_selection(session, batch, target: int) -> None:
-    """Mỗi lượt Create (request) CHỈ chọn 1 bài — 2 bài cùng 1 Create thường na
-    ná nhau nên chỉ lấy bài đầu, bài còn lại là spare (không tải/import). Do đó
-    cần đủ `target` lượt Create để có `target` bài khác nhau."""
+def _mark_selection(session, batch, target: int, keep: int = 1) -> None:
+    """keep=1 (cách cũ): mỗi lượt Create (request) CHỈ chọn 1 bài — 2 bài cùng 1
+    Create thường na ná nhau nên chỉ lấy bài đầu, bài còn lại là spare (không
+    tải/import); cần đủ `target` lượt Create để có `target` bài khác nhau.
+    keep=2 (từ 2026-11-30, tiết kiệm credit): chọn CẢ 2 bài, đủ `target` thì
+    dừng — bài dư làm dự phòng. Mix sẽ không xếp 2 bài cùng lượt cạnh nhau."""
+    if keep > 1:
+        rows = [c for g in _request_groups(session, batch).values() for c in g]
+        # Giữ lựa chọn đã có (đôn dự phòng / đổi bản sạch hơn), rồi bài MỚI
+        # (chưa từng là dự phòng) theo thứ tự tạo, cuối cùng mới tới bài dư.
+        pick = [c for c in rows if c.selected and _usable(c)][:target]
+        ids = {c.id for c in pick}
+        for c in sorted((c for c in rows if c.id not in ids and _usable(c)),
+                        key=lambda c: c.is_spare):
+            if len(ids) >= target:
+                break
+            ids.add(c.id)
+        for c in rows:
+            want = c.id in ids
+            spare = (not want) and _usable(c)
+            if c.selected != want or c.is_spare != spare:
+                c.selected, c.is_spare = want, spare
+                session.add(c)
+        session.commit()
+        _sync_counters(session, batch)
+        return
     groups: dict[str, list[SunoCandidate]] = {}
     for c in session.exec(
             select(SunoCandidate).where(SunoCandidate.batch_id == batch.id)

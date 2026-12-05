@@ -114,11 +114,16 @@ def _id_of(root: Path, name: str, roots: CleanupRoots) -> int | None:
 
 
 def _scan_orphans(live: set[int], roots: CleanupRoots) -> list[Item]:
+    from backend.video.config import media_containers
     items = []
     for root in roots.owned_roots():
         if not root.is_dir():
             continue
-        for entry in sorted(root.iterdir()):
+        entries = list(root.iterdir())
+        if root == roots.media:     # cả media/<YYYY-MM>/* (từ 2026-11-30)
+            for container in media_containers(root)[1:]:
+                entries.extend(container.iterdir())
+        for entry in sorted(entries):
             if not entry.is_dir() or entry.name == TRASH:
                 continue
             pid = _id_of(root, entry.name, roots)
@@ -204,12 +209,12 @@ def _newest_wav(project_id: int, roots: CleanupRoots) -> Path | None:
 
 
 def _scan_patched(projects, busy: set[int], roots: CleanupRoots) -> list[Item]:
-    from backend.video.config import project_folder_name
+    from backend.video.config import project_dir
     items = []
     for project in projects:
         if project.id in busy:
             continue
-        final_dir = roots.media / project_folder_name(project.name, project.id) / "final"
+        final_dir = project_dir(project.id, project.name, root=roots.media) / "final"
         temp = final_dir / "_final_patched.mp4"
         if not temp.is_file():
             continue
@@ -236,7 +241,7 @@ def _base_of(title: str) -> int | None:
 def _scan_old_mixes(session: Session, projects, busy: set[int],
                     roots: CleanupRoots) -> list[Item]:
     from backend.mix_patch import latest_mix
-    from backend.video.config import project_folder_name
+    from backend.video.config import project_dir
     items = []
     for project in projects:
         if project.id in busy:
@@ -258,7 +263,7 @@ def _scan_old_mixes(session: Session, projects, busy: set[int],
         patched = next((m for m in mixes if _base_of(m.title) and m.status == "completed"),
                        None)
         if patched is not None:
-            final = (roots.media / project_folder_name(project.name, project.id)
+            final = (project_dir(project.id, project.name, root=roots.media)
                      / "final" / "final.mp4")
             wav = folder / str(patched.id) / "mix.wav"
             if final.exists() and wav.exists() and final.stat().st_mtime < wav.stat().st_mtime:
@@ -290,9 +295,9 @@ def _same_head_tail(a: Path, b: Path, size: int) -> bool:
 
 
 def _dup_pairs(project: Project, roots: CleanupRoots) -> list[tuple[Path, Path, int]]:
-    from backend.video.config import project_folder_name
+    from backend.video.config import project_dir
     staging = roots.suno / f"project_{project.id}"
-    tracks = roots.media / project_folder_name(project.name, project.id) / "suno_tracks"
+    tracks = project_dir(project.id, project.name, root=roots.media) / "suno_tracks"
     if not staging.is_dir() or not tracks.is_dir():
         return []
     by_name: dict[str, Path] = {}

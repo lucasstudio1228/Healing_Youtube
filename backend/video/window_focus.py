@@ -97,21 +97,16 @@ def _force_foreground(hwnd: int) -> bool:
     return ok
 
 
-def raise_page_window(page) -> str:
-    """Đưa cửa sổ chứa `page` lên trên cùng. Trả "foreground" | "flashed" |
-    "tab-only" (không tìm được cửa sổ / không phải Windows). Không bao giờ ném lỗi."""
-    try:
-        page.bring_to_front()
-    except Exception:
-        pass
+def find_page_hwnd(page) -> Optional[int]:
+    """HWND cửa sổ đang chứa `page` (gắn tạm mã vào document.title rồi trả lại).
+    Gọi ở luồng sở hữu `page`. None nếu không tìm được / không phải Windows."""
     if sys.platform != "win32":
-        return "tab-only"
-    _cdp_unminimize(page)
+        return None
     mark = f"[mm-{uuid.uuid4().hex[:8]}]"
     old = None
+    hwnd = None
     try:
         old = page.evaluate(_MARK_JS, mark)
-        hwnd = None
         for _ in range(10):                      # tiêu đề cửa sổ cập nhật trễ
             page.wait_for_timeout(150)
             hwnd = _find_hwnd(mark)
@@ -125,6 +120,20 @@ def raise_page_window(page) -> str:
                 page.evaluate(_UNMARK_JS, [mark, old])
             except Exception:
                 pass
+    return hwnd
+
+
+def raise_page_window(page) -> str:
+    """Đưa cửa sổ chứa `page` lên trên cùng. Trả "foreground" | "flashed" |
+    "tab-only" (không tìm được cửa sổ / không phải Windows). Không bao giờ ném lỗi."""
+    try:
+        page.bring_to_front()
+    except Exception:
+        pass
+    if sys.platform != "win32":
+        return "tab-only"
+    _cdp_unminimize(page)
+    hwnd = find_page_hwnd(page)
     if not hwnd:
         return "tab-only"
     try:
@@ -133,4 +142,4 @@ def raise_page_window(page) -> str:
         return "tab-only"
 
 
-__all__ = ["raise_page_window"]
+__all__ = ["raise_page_window", "find_page_hwnd"]

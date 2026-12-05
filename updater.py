@@ -30,7 +30,12 @@ import time
 from pathlib import Path
 from typing import Callable
 
-REPO_URL = "https://github.com/lucasstudio1228/Mashup-Music-Tool.git"
+REPO_URL = "https://github.com/lucasstudio1228/Healing_Youtube.git"
+# Repo cũ (trước 2026-12-05) — máy cài từ đây tự chuyển origin sang REPO_URL.
+LEGACY_REPO_URLS = (
+    "https://github.com/lucasstudio1228/Mashup-Music-Tool.git",
+    "https://github.com/lucasstudio1228/Mashup-Music-Tool",
+)
 RELEASE_BRANCH = "main"
 EXE_NAME = "MashupMusicTool.exe"
 # File SINH RA (build) — sửa cục bộ không tính là «sửa tay», được thay khi cập nhật.
@@ -95,8 +100,17 @@ def _remote_ref() -> str:
     return f"refs/remotes/origin/{RELEASE_BRANCH}"
 
 
+def migrate_origin(root: Path) -> bool:
+    """origin còn trỏ repo cũ → đổi sang REPO_URL (cùng lịch sử commit)."""
+    url = _out(root, "remote", "get-url", "origin")
+    if url.rstrip("/") in {u.rstrip("/") for u in LEGACY_REPO_URLS}:
+        return git(root, "remote", "set-url", "origin", REPO_URL).returncode == 0
+    return False
+
+
 def fetch(root: Path) -> str | None:
     """Kéo thông tin bản mới. Trả lỗi (chuỗi) hoặc None nếu OK."""
+    migrate_origin(root)
     try:
         r = git(root, "fetch", "--quiet", "--no-tags", "origin",
                 f"+refs/heads/{RELEASE_BRANCH}:{_remote_ref()}", timeout=FETCH_TIMEOUT)
@@ -341,6 +355,15 @@ def run_post_steps(root: Path, old_sha: str | None, log: Log) -> dict:
     return {"ok": r.returncode == 0, "error": r.stderr.strip()[-800:] if r.returncode else None}
 
 
+def pip_constraints() -> list[str]:
+    """Mac chip Intel: PyTorch chỉ có tới 2.2.2 (build với numpy 1.x) → giữ numpy<2,
+    nếu không pip sẽ nâng numpy lên 2.x và torch/Demucs hỏng."""
+    import platform
+    if sys.platform == "darwin" and platform.machine() == "x86_64":
+        return ["numpy<2"]
+    return []
+
+
 def post_steps(root: Path, old_sha: str | None, log: Log) -> int:
     """Sau khi kéo code: cài thư viện mới nếu requirements.txt đổi."""
     if old_sha and old_sha != "-":
@@ -351,7 +374,8 @@ def post_steps(root: Path, old_sha: str | None, log: Log) -> int:
     if "requirements.txt" in changed:
         log("Cài thư viện mới (requirements.txt đổi) — có thể mất vài phút…")
         r = subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                            "--disable-pip-version-check", "-r", "requirements.txt"],
+                            "--disable-pip-version-check", "-r", "requirements.txt",
+                            *pip_constraints()],
                            cwd=str(root), capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
                            creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)

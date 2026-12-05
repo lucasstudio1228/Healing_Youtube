@@ -1,0 +1,5 @@
+# Script macOS/Linux phai giu LF
+*.command text eol=lf
+*.sh text eol=lf
+# Script Windows giu CRLF
+*.bat text eol=crlf

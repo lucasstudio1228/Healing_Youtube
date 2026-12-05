@@ -262,7 +262,7 @@ def run_login_and_check(project_id: int, progress_cb: Callable[[str, float], Non
     selectors = vconfig.get_selectors("suno")
     progress_cb("Đang mở trình duyệt Suno (profile riêng)…", 5.0)
 
-    with BrowserSession(headless=False,
+    with BrowserSession(headless=False, hide=False,       # người dùng mở để đăng nhập
                         profile_dir=vconfig.SUNO_PROFILE_DIR) as bs:
         page = bs.new_page()
         try:

@@ -217,7 +217,7 @@ class PromptWorkflowTests(unittest.TestCase):
         with patch.object(suno_service, "_touch"), \
                 patch.object(suno_service, "_throttle_inflight"), \
                 patch.object(suno_service, "_count", side_effect=lambda *a, **k: selected[0]), \
-                patch.object(suno_service, "_mark_selection", side_effect=lambda *a: selected.__setitem__(0, selected[0]+1)):
+                patch.object(suno_service, "_mark_selection", side_effect=lambda *a, **k: selected.__setitem__(0, selected[0]+1)):
             suno_service._generate_until_target(None, batch,
                 {"max_create_actions": 3, "prompt_plan": plan}, driver, 3, Mock(), Mock())
         self.assertEqual(driver.click_create.call_count, 3)

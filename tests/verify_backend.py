@@ -114,16 +114,11 @@ def run_phase3():
     pid = requests.post(f"{BASE}/api/projects",
                         json={"name": "Mix Test"}).json()["id"]
 
-    # < 15 track → 400
-    with tempfile.TemporaryDirectory() as small:
-        create_test_library(10, small)
-        requests.post(f"{BASE}/api/projects/{pid}/tracks/scan",
-                      json={"folder_path": small})
-        r = requests.post(f"{BASE}/api/projects/{pid}/mixes",
-                          json={"duration_minutes": 1, "crossfade_seconds": 5,
-                                "sample_rate": 48000, "bit_depth": 24})
-        results.append(("Create mix < 15 tracks → 400", r.status_code == 400))
-        requests.delete(f"{BASE}/api/projects/{pid}/tracks")
+    # 0 track → 400 (từ 2026-12-02 không còn bắt buộc 15 bài, chỉ cần ≥1)
+    r = requests.post(f"{BASE}/api/projects/{pid}/mixes",
+                      json={"duration_minutes": 1, "crossfade_seconds": 5,
+                            "sample_rate": 48000, "bit_depth": 24})
+    results.append(("Create mix 0 tracks → 400", r.status_code == 400))
 
     tmpdir = tempfile.mkdtemp()
     create_test_library(16, tmpdir)

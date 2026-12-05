@@ -61,6 +61,16 @@ export function formatSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+export const FPS_LABEL: Record<VideoFps, string> = {
+  [-1]: 'Không can thiệp', 0: 'Tự động', 120: '120 fps', 60: '60 fps',
+};
+const FPS_NOTE: Record<VideoFps, string> = {
+  [-1]: '(mặc định) giữ nguyên video gốc',
+  0: 'tool tự chọn 120 hoặc 60',
+  120: 'mượt nhất, file nặng hơn',
+  60: 'nhẹ hơn ~40%, ghép nhanh hơn',
+};
+
 export const VIDEO_ACCEPT = '.mp4,.mov,.m4v,.mkv,.avi,.webm,.mts,.m2ts,.wmv,video/*';
 
 interface Props {
@@ -191,8 +201,8 @@ export default function VideoOptionsFields({
 
       <div>
         <label className={labelCls}>Độ mượt (fps) {note}</label>
-        <div className="flex gap-2">
-          {([120, 60] as VideoFps[]).map((v) => (
+        <div className="grid grid-cols-2 gap-2">
+          {([-1, 0, 120, 60] as VideoFps[]).map((v) => (
             <label
               key={v}
               className={`flex flex-1 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs ${
@@ -201,17 +211,26 @@ export default function VideoOptionsFields({
             >
               <input type="radio" checked={fps === v} onChange={() => onFps(v)} disabled={disabled} />
               <span>
-                <b>{v} fps</b>{' '}
-                <span className="text-[10px] text-gray-400">
-                  {v === 120 ? 'mượt nhất (mặc định), file nặng hơn' : 'nhẹ hơn ~40%, ghép nhanh hơn'}
-                </span>
+                <b>{FPS_LABEL[v]}</b>{' '}
+                <span className="text-[10px] text-gray-400">{FPS_NOTE[v]}</span>
               </span>
             </label>
           ))}
         </div>
         <p className="mt-1 text-[11px] text-gray-500">
-          Slow motion <b>0.7x</b> nội suy khung hình bằng AI (RIFE, GPU) — không giật, không lặp
-          khung. Lưu ý: YouTube hiện phát tối đa 60 fps (bản 120 fps vẫn mượt hơn khi YouTube nén lại).
+          {fps === -1 ? (
+            <>
+              <b>Không can thiệp</b>: video giữ nguyên tốc độ và fps gốc — không làm chậm, không nội suy
+              khung (dùng khi bạn tự làm mượt rồi up video hoàn chỉnh). Chuyển cảnh, màu, khung hình vẫn
+              theo phần «Hiệu ứng video final».
+            </>
+          ) : (
+            <>
+              Slow motion <b>0.7x</b> nội suy khung hình bằng AI (RIFE, GPU) — không giật, không lặp khung.{' '}
+              <b>Tự động</b> = 120 fps khi có RIFE + slow motion, còn lại 60 fps.
+            </>
+          )}{' '}
+          YouTube hiện phát tối đa 60 fps.
         </p>
       </div>
 

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import type {
@@ -21,7 +22,8 @@ export function useSunoConfig(projectId: number) {
 
 /** Trạng thái batch + job. Poll khi job đang chạy để cập nhật % + counters. */
 export function useSunoStatus(projectId: number) {
-  return useQuery<SunoStatusResponse>({
+  const qc = useQueryClient();
+  const q = useQuery<SunoStatusResponse>({
     queryKey: ["suno-status", projectId],
     queryFn: async () => (await api.get(`${base(projectId)}/status`)).data,
     refetchInterval: (q) => {
@@ -29,6 +31,21 @@ export function useSunoStatus(projectId: number) {
       return s === "pending" || s === "running" ? 1500 : false;
     },
   });
+  // 2026-11-30: Suno import xong (imported_tracks tăng) hoặc job đổi trạng thái
+  // → làm mới danh sách track/mix/project. Trước đây tab Audio giữ cache cũ
+  // (useTracks sống ở cấp trang, cửa sổ .exe gần như không có sự kiện focus)
+  // nên «tải xong mà không thấy đẩy sang Audio».
+  const imported = q.data?.batch?.imported_tracks;
+  const jobStatus = q.data?.job?.status;
+  const phase = q.data?.batch?.phase;
+  useEffect(() => {
+    if (imported === undefined && jobStatus === undefined) return;
+    for (const key of ["tracks", "mixes", "project"]) {
+      qc.invalidateQueries({ queryKey: [key, projectId] });
+    }
+    qc.invalidateQueries({ queryKey: ["projects"] });
+  }, [imported, jobStatus, phase, projectId, qc]);
+  return q;
 }
 
 function useSunoPost<TBody = void>(projectId: number, path: string) {
@@ -45,7 +62,7 @@ function useSunoPost<TBody = void>(projectId: number, path: string) {
 export const useSunoDryRun = (pid: number) =>
   useSunoPost<SunoStartBody>(pid, "dry-run");
 
-/** /start: LIVE — tạo 15 bài, tải WAV, xác thực, import. Người dùng chủ động bấm. */
+/** /start: LIVE — tạo đủ target_tracks bài, tải WAV, xác thực, import. Người dùng chủ động bấm. */
 export const useSunoStart = (pid: number) =>
   useSunoPost<SunoStartBody>(pid, "start");
 

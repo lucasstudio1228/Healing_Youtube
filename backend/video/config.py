@@ -8,7 +8,9 @@ rải rác trong driver). Có thể override qua file JSON video_overrides.json 
 from __future__ import annotations
 import json
 import re
+import sys
 from dataclasses import dataclass, field, asdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 # ── Thư mục ─────────────────────────────────────────────────────
@@ -38,8 +40,118 @@ def project_folder_name(project_name: str | None, project_id: int) -> str:
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
     return f"{name} (#{project_id})" if name else f"project_{project_id}"
 
-def project_dir(project_id: int, project_name: str | None = None) -> Path:
-    return MEDIA_ROOT / project_folder_name(project_name, project_id)
+
+# Từ 2026-11-30 (theo tool Cover nhạc) media/ chia theo THÁNG tạo, tên thư mục có
+# NGÀY tạo ở đầu nên mở ra là tự xếp theo thời gian:
+#     media/2026-11/2026-11-30 Starlit Mountain Lake (#77)
+# Project cũ nằm thẳng trong media/ vẫn được tìm thấy đúng chỗ cũ; chỉ chuyển
+# sang chỗ mới qua project_rename.organize_media (dời + sửa đường dẫn DB).
+_MONTH_DIR = re.compile(r"^\d{4}-\d{2}$")
+_DATE_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2} ")
+
+
+def local_created(created_at) -> datetime:
+    """created_at trong DB là giờ UTC (SQLite bỏ múi giờ) → giờ máy để chia
+    tháng/ngày đúng như người dùng thấy."""
+    if not isinstance(created_at, datetime):
+        created_at = datetime.now(timezone.utc)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return created_at.astimezone()
+
+
+def dated_folder_name(project_name: str | None, project_id: int, created_at) -> str:
+    """'2026-11-30 Tên (#id)' — ngày tạo ở đầu để mở thư mục là tự xếp theo thời gian."""
+    return f"{local_created(created_at):%Y-%m-%d} {project_folder_name(project_name, project_id)}"
+
+
+def month_folder(created_at) -> str:
+    return f"{local_created(created_at):%Y-%m}"
+
+
+def organized_dir(root: Path, project_name: str | None, project_id: int,
+                  created_at) -> Path:
+    """Chỗ CHUẨN của project: media/<YYYY-MM>/<YYYY-MM-DD tên (#id)>."""
+    return (Path(root) / month_folder(created_at)
+            / dated_folder_name(project_name, project_id, created_at))
+
+
+def renamed_folder_name(old_folder: str, new_name: str | None, project_id: int) -> str:
+    """Tên thư mục sau khi đổi tên project — giữ nguyên tiền tố ngày nếu có."""
+    match = _DATE_PREFIX.match(old_folder or "")
+    base = project_folder_name(new_name, project_id)
+    return match.group(0) + base if match else base
+
+
+def media_containers(root: Path) -> list[Path]:
+    """Mọi thư mục có thể CHỨA trực tiếp thư mục project: media/ và
+    media/<YYYY-MM>/ (chỉ những cái đang có)."""
+    root = Path(root)
+    out = [root]
+    try:
+        out.extend(sorted(p for p in root.iterdir()
+                          if p.is_dir() and _MONTH_DIR.match(p.name)))
+    except OSError:
+        pass
+    return out
+
+
+def find_project_dir(root: Path, project_id: int) -> Path | None:
+    """Thư mục đang có của project (đuôi ' (#id)' chính xác — #9 không nhận nhầm
+    #90) trong media/ (tên cũ khác tên hiện tại) hoặc các thư mục tháng; None nếu
+    chưa có."""
+    suffix = f" (#{project_id})"
+    for container in media_containers(root):
+        try:
+            for item in container.iterdir():
+                if item.name.endswith(suffix) and item.is_dir():
+                    return item
+        except OSError:
+            continue
+    return None
+
+
+# DB của app đi cùng thư mục media thật; MEDIA_ROOT bị đổi (test/thư mục tạm)
+# thì không tra DB thật — tránh đặt thư mục theo project không liên quan.
+_APP_MEDIA_ROOT = MEDIA_ROOT
+
+
+def _project_info(project_id: int, root: Path) -> tuple[str | None, datetime] | None:
+    """(tên, ngày tạo) của project trong DB; None nếu không tra được."""
+    if Path(root) != Path(_APP_MEDIA_ROOT):
+        return None
+    try:
+        from sqlmodel import Session
+        from backend.database import engine
+        from backend.models import Project
+        with Session(engine) as session:
+            project = session.get(Project, project_id)
+            if not project or not project.created_at:
+                return None
+            return project.name, project.created_at
+    except Exception:  # noqa: BLE001 — DB chưa sẵn sàng/test: dùng chỗ cũ
+        return None
+
+
+def project_dir(project_id: int, project_name: str | None = None, *,
+                root: Path | None = None, created_at=None) -> Path:
+    """Thư mục media của project. Đã có ở đâu thì dùng đúng chỗ đó (media/ hay
+    media/<tháng>/); chưa có thì đặt ở chỗ chuẩn media/<YYYY-MM>/<YYYY-MM-DD tên (#id)>."""
+    root = Path(root or MEDIA_ROOT)
+    legacy = root / project_folder_name(project_name, project_id)
+    if legacy.exists():
+        return legacy
+    found = find_project_dir(root, project_id)
+    if found is not None:
+        return found
+    if created_at is None:
+        info = _project_info(project_id, root)
+        if info:
+            project_name = project_name or info[0]
+            created_at = info[1]
+    if created_at is not None:
+        return organized_dir(root, project_name, project_id, created_at)
+    return legacy
 
 def images_dir(project_id: int, project_name: str | None = None) -> Path:
     return project_dir(project_id, project_name) / STEM_IMAGE
@@ -789,12 +901,19 @@ SMOOTH_SLOWMO = True
 SLOWMO_ENGINE = "rife"
 SLOWMO_WORKERS = 8                   # số luồng song song khi dùng mci (CPU)
 RIFE_DIR = _ROOT / "tools" / "rife"
-RIFE_EXE = RIFE_DIR / "rife-ncnn-vulkan.exe"
+# Windows: rife-ncnn-vulkan.exe · macOS (Intel + Apple Silicon): rife-ncnn-vulkan
+RIFE_EXE = RIFE_DIR / ("rife-ncnn-vulkan.exe" if sys.platform == "win32"
+                       else "rife-ncnn-vulkan")
 RIFE_MODEL = "rife-v4.6"
 RIFE_THREADS = "4:2:8"               # load:proc:save (đo trên RTX 3060: 41s/clip)
-# FPS xuất video final — chọn khi tạo project (60 | 120). YouTube phát tối đa 60fps.
-VIDEO_FPS_CHOICES = (60, 120)
-DEFAULT_VIDEO_FPS = 120
+# Độ mượt video final — chọn khi tạo project:
+#  -1 = KHÔNG CAN THIỆP (MẶC ĐỊNH từ 2026-12-02: người dùng có thể tự làm mượt rồi
+#       up video hoàn chỉnh → không làm chậm, không nội suy, giữ fps gốc của video);
+#   0 = Tự động (resolve_video_fps) | 60 | 120. YouTube phát tối đa 60fps.
+VIDEO_FPS_KEEP = -1
+VIDEO_FPS_AUTO = 0
+VIDEO_FPS_CHOICES = (VIDEO_FPS_KEEP, VIDEO_FPS_AUTO, 60, 120)
+DEFAULT_VIDEO_FPS = VIDEO_FPS_KEEP
 
 
 # ── Nguồn hình cho video final (chọn khi tạo project, 2026-11-29) ──
@@ -924,6 +1043,37 @@ def normalize_video_fps(value) -> int:
     return v if v in VIDEO_FPS_CHOICES else DEFAULT_VIDEO_FPS
 
 
+def resolve_video_fps(value, *, slowmo: bool = True, rife_ok: bool | None = None) -> int:
+    """FPS thật để ghép. 60/120 người dùng chọn → giữ nguyên. «Tự động» (0):
+      • 120 khi có slow motion nội suy bằng RIFE (GPU) — mượt nhất, ~1 phút/clip;
+      • 60 khi tắt slow motion (không có khung nội suy, 120 chỉ nhân đôi khung)
+        hoặc máy không có RIFE (nội suy CPU mci ở 120fps chậm ~10 phút/clip)."""
+    v = normalize_video_fps(value)
+    if v == VIDEO_FPS_KEEP:
+        raise ValueError("«Không can thiệp» giữ fps gốc — dùng source_video_fps().")
+    if v != VIDEO_FPS_AUTO:
+        return v
+    if not (slowmo and SMOOTH_SLOWMO):
+        return 60
+    if rife_ok is None:
+        from . import rife_slowmo
+        rife_ok = SLOWMO_ENGINE == "rife" and rife_slowmo.available()
+    return 120 if rife_ok else 60
+
+
+def source_video_fps(paths, default: int = 30) -> int:
+    """fps gốc cho chế độ «Không can thiệp»: fps lớn nhất trong các video nguồn
+    (làm tròn, 23.976 → 24, 29.97 → 30), kẹp 24–120; đọc lỗi → `default`."""
+    from . import rife_slowmo
+    best = 0
+    for p in dict.fromkeys(str(x) for x in paths):
+        try:
+            best = max(best, round(float(rife_slowmo._probe_fps(Path(p)))))
+        except Exception:
+            continue
+    return max(24, min(120, best)) if best else default
+
+
 def intro_motion_prompt(cast_mode: str | None) -> str:
     return INTRO_MOTION_PROMPT_SCENERY if cast_mode == "scenery" else INTRO_MOTION_PROMPT
 
@@ -982,6 +1132,10 @@ COCCOC_CANDIDATES = (
     r"C:\Program Files\CocCoc\Browser\Application\browser.exe",
     r"C:\Program Files (x86)\CocCoc\Browser\Application\browser.exe",
     str(Path.home() / r"AppData\Local\CocCoc\Browser\Application\browser.exe"),
+    # macOS (Intel + Apple Silicon)
+    "/Applications/CocCoc.app/Contents/MacOS/CocCoc",
+    "/Applications/Cốc Cốc.app/Contents/MacOS/Cốc Cốc",
+    str(Path.home() / "Applications/CocCoc.app/Contents/MacOS/CocCoc"),
 )
 
 
@@ -1766,7 +1920,12 @@ class SunoConfig:
     instrumental:        bool = True            # True ⇒ để Lyrics TRỐNG (không có toggle)
     allow_bass:          bool = False           # không có UI switch → đưa vào Exclude styles
     allow_drums:         bool = False           # không có UI switch → đưa vào Exclude styles
-    generation_strategy: str  = "paired_outputs"  # 2 bài/request nhưng CHỈ chọn 1 (2 bài na ná) → cần 15 request cho 15
+    generation_strategy: str  = "paired_outputs"  # 2 bài/request
+    # 2026-11-30 người dùng chốt (tối ưu credit): lấy CẢ 2 bài của mỗi lượt Create
+    # → 15 bài chỉ cần 8 lượt (bài thứ 16 = dự phòng miễn phí). 2 bài cùng lượt
+    # na ná nhau nên khi Mix KHÔNG được đứng cạnh nhau (playlist_generator groups).
+    # False = cách cũ: mỗi lượt chỉ giữ 1 bài (chọn bằng PANNs/độ dài).
+    keep_both_songs:     bool = True
     # Thanh trượt More Options (LIVE 2026-10-08, chỉ kéo bằng chuột). Variety 0–4
     # (Off/Normal/…): >0 làm Suno viết lại Styles và tự thêm nhạc cụ → Off. Style
     # Influence cao + Weirdness thấp = bám sát Styles (nhạc cụ chính). Chốt theo
@@ -1785,8 +1944,8 @@ class SunoConfig:
     preferred_duration_seconds_max: int = 300   # 5:00 (soft)
     minimum_duration_seconds: int = 120         # WAV ngắn hơn 2:00 bị loại
     # ── Ngân sách / chốt chặn an toàn (không tự mua thêm credit) ──
-    max_create_actions:      int = 15           # mỗi Create chọn 1 bài → cần 15 lần Create cho 15 bài
-    max_generation_credits:  int = 400          # tham khảo: (15 + 5 lượt bù) × 20 credit
+    max_create_actions:      int = 8            # giữ cả 2 bài/Create → 8 lượt cho 15 bài (cách cũ: 15)
+    max_generation_credits:  int = 260          # tham khảo: (8 + 5 lượt bù) × 20 credit
     # Đo thật 10 credit/Create; Max Mode LUÔN bật → ×2 (tooltip Suno «Costs 2x credits»).
     # Trần chi thật = max_create_actions + max_replacement_creates; dưới mức này → dừng.
     credits_per_create:      int = 20

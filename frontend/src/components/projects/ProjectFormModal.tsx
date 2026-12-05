@@ -5,6 +5,11 @@ import type {
 import { useBatchStyles, useInstrumentCatalog } from '../../api/projects';
 import { useChannelMappings, useChannelLooks } from '../../api/youtube';
 import VideoOptionsFields, { DEFAULT_VIDEO_EFFECTS } from '../video/VideoOptionsFields';
+import ArrangementBpmFields, { findGenre, type ArrangementValue } from './ArrangementBpmFields';
+import NumberInput from '../common/NumberInput';
+import CreationSettingsFields, {
+  DEFAULT_CREATION_SETTINGS, toSunoSettings, type CreationSettings,
+} from './CreationSettingsFields';
 
 export type AutoRunMode = 'full' | 'audio';
 
@@ -38,11 +43,13 @@ function InstrumentPicker({
   onChange,
   extra,
   className,
+  emptyLabel = '— chọn nhạc cụ —',
 }: {
   value: string;
   onChange: (v: string) => void;
   extra: string[];
   className: string;
+  emptyLabel?: string;
 }) {
   const { data } = useInstrumentCatalog();
   const catalog = data?.instruments ?? [];
@@ -66,7 +73,7 @@ function InstrumentPicker({
           }
         }}
       >
-        <option value="">— chọn nhạc cụ —</option>
+        <option value="">{emptyLabel}</option>
         {catalog.map((i) => (
           <option key={i.key} value={i.label}>
             {i.vi}
@@ -143,6 +150,13 @@ export default function ProjectFormModal({
 }: Props) {
   const [name, setName] = useState(initial?.name ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
+  // Thay ô Description (2026-12-02): 2 ý tưởng TUỲ CHỌN cho AI Music Producer.
+  const [styleHint, setStyleHint] = useState(initial?.suno_settings?.style_hint ?? '');
+  const [excludeHint, setExcludeHint] = useState(initial?.suno_settings?.exclude_hint ?? '');
+  const hintSettings = () => ({
+    style_hint: styleHint.trim() || undefined,
+    exclude_hint: excludeHint.trim() || undefined,
+  });
   // Nhạc cụ + thể loại của project đơn lẻ (chung state với chế độ hàng loạt).
 
   // ── Chế độ hàng loạt ──
@@ -153,8 +167,9 @@ export default function ProjectFormModal({
   // "channel" = theo phong cách riêng của kênh (mỗi kênh 1 phong cách, tự xoay vòng).
   const [videoStyle, setVideoStyle] = useState('channel');
   const [theme, setTheme] = useState('');
-  const [tracksPerProject, setTracksPerProject] = useState(15);
-  const [mixDuration, setMixDuration] = useState(120);
+  // Thông số Suno + Mix chọn ngay khi tạo (đơn lẫn lô) — lưu theo project.
+  const [settings, setSettings] = useState<CreationSettings>(DEFAULT_CREATION_SETTINGS);
+  const tracksPerProject = settings.targetTracks;
   const [confirmed, setConfirmed] = useState(false);
   // Kênh YouTube đăng nháp: '' = tự chọn theo nhạc cụ; id = kênh người dùng chọn
   // (kênh nào cũng nhận nhạc cụ / thể loại nào — không cần khớp ánh xạ).
@@ -170,7 +185,7 @@ export default function ProjectFormModal({
   const [castMode, setCastMode] = useState<CastMode>(initial?.cast_mode ?? 'character_pet');
   // Video final: nguồn hình (AI / tự quay / trộn) + fps + hiệu ứng + file tự quay chọn sẵn.
   const [videoSource, setVideoSource] = useState<VideoSource>(initial?.video_source ?? 'ai');
-  const [videoFps, setVideoFps] = useState<VideoFps>(initial?.video_fps ?? 120);
+  const [videoFps, setVideoFps] = useState<VideoFps>(initial?.video_fps ?? -1);
   const [videoEffects, setVideoEffects] = useState<VideoEffects>({
     ...DEFAULT_VIDEO_EFFECTS,
     ...(initial?.video_effects ?? {}),
@@ -180,14 +195,42 @@ export default function ProjectFormModal({
   const { data: mappings } = useChannelMappings();
   const { data: styleData } = useBatchStyles();
   const { data: looks } = useChannelLooks();
+  const { data: catalog } = useInstrumentCatalog();
 
   if (!open) return null;
 
   const isEdit = Boolean(initial);
   const canBatch = !isEdit && Boolean(onSubmitBatch);
   const styleList = styleData?.styles ?? [];
-  const totalCredits = count * tracksPerProject;
+  // Mỗi lượt Create Suno ra 2 bài, tool giữ CẢ 2 (2026-11-30) → ⌈bài/2⌉ lượt.
+  const createsPerProject = Math.ceil(tracksPerProject / 2);
+  const totalCredits = count * createsPerProject;
   const channelInstruments = (mappings ?? []).map((m) => m.instrument);
+  // Phối khí quyết định ô nhạc cụ: 1 nhạc cụ → bắt buộc chọn; mỗi bài 1 nhạc cụ →
+  // chọn danh sách xoay vòng (nhạc cụ đầu = nhạc cụ nhân vật cầm); giao hưởng →
+  // giọng solo tuỳ chọn (trống = tự chọn theo thể loại).
+  const arrangement = isEdit ? 'single' : settings.arrangement;
+  const genreOpt = findGenre(musicStyle, catalog?.genres ?? []);
+  const viOf = (label: string) =>
+    catalog?.instruments.find((i) => norm(i.label) === norm(label))?.vi ?? label;
+  const leadInstrument =
+    arrangement === 'rotate'
+      ? settings.rotateInstruments[0] ?? ''
+      : arrangement === 'orchestral' && !instrument.trim()
+        ? genreOpt?.orchestra_solo ?? 'Piano'
+        : instrument.trim();
+  const instrumentOk =
+    isEdit || (arrangement === 'rotate'
+      ? settings.rotateInstruments.length >= 2
+      : arrangement === 'orchestral' || Boolean(instrument.trim()));
+  const arrValue: ArrangementValue = {
+    arrangement: settings.arrangement,
+    rotateInstruments: settings.rotateInstruments,
+    rotateCustom: settings.rotateCustom,
+    bpm: settings.bpm,
+  };
+  const setArr = (patch: Partial<ArrangementValue>) =>
+    setSettings((cur) => ({ ...cur, ...patch }));
   const channelStyles = [...new Set((mappings ?? []).map((m) => m.music_style))];
   const instrumentChanged = isEdit && instrument.trim() !== (initial?.instrument ?? '');
   const introChanged = isEdit && introMode !== (initial?.intro_mode ?? 'thumbnail');
@@ -199,7 +242,7 @@ export default function ProjectFormModal({
   const chosenChannel = (mappings ?? []).find((m) => String(m.id) === channelId);
   const autoChannel = (mappings ?? []).find(
     (m) => Boolean(m.instrument.trim()) &&
-           norm(m.instrument) === norm(instrument) &&
+           norm(m.instrument) === norm(leadInstrument) &&
            norm(m.music_style) === norm(musicStyle)
   );
   const matchedChannel = chosenChannel ?? (channelId ? undefined : autoChannel);
@@ -407,15 +450,19 @@ export default function ProjectFormModal({
       if (!batchReady || !onSubmitBatch) return;
       onSubmitBatch({
         count,
-        instrument: instrument.trim(),
+        instrument: leadInstrument,
         music_style: musicStyle.trim(),
         channel_name: matchedChannel?.channel_name ?? '',
         channel_id: chosenIdOrNull,
         video_style: videoStyle,
         theme: theme.trim(),
         target_tracks: tracksPerProject,
-        max_create_actions: tracksPerProject,
-        mix_duration_minutes: mixDuration,
+        max_create_actions: createsPerProject,
+        mix_duration_minutes: settings.mixDuration,
+        mix_crossfade_seconds: settings.crossfade,
+        mix_sample_rate: settings.sampleRate,
+        mix_bit_depth: settings.bitDepth,
+        suno_settings: { ...toSunoSettings(settings), ...hintSettings() },
         intro_mode: introMode,
         cast_mode: castMode,
         audio_only: batchAuto === 'audio',
@@ -424,10 +471,10 @@ export default function ProjectFormModal({
       });
       return;
     }
-    if (!name.trim() || (!isEdit && !instrument.trim())) return;
+    if (!name.trim() || !instrumentOk) return;
     const data: ProjectCreate = { name: name.trim(), description };
     // Sửa project: chỉ gửi nhạc cụ/thể loại khi đổi (giữ chữ ký hồ sơ prompt cũ).
-    if (!isEdit || instrumentChanged) data.instrument = instrument.trim();
+    if (!isEdit || instrumentChanged) data.instrument = isEdit ? instrument.trim() : leadInstrument;
     if (!isEdit || musicStyle.trim() !== (initial?.music_style ?? ''))
       data.music_style = musicStyle.trim();
     if (!isEdit) data.video_style = videoStyle;
@@ -437,6 +484,19 @@ export default function ProjectFormModal({
     data.video_source = videoSource;
     data.video_fps = videoFps;
     data.video_effects = videoEffects;
+    const hintsChanged = styleHint.trim() !== (initial?.suno_settings?.style_hint ?? '')
+      || excludeHint.trim() !== (initial?.suno_settings?.exclude_hint ?? '');
+    if (isEdit && hintsChanged) {
+      // PATCH thay cả suno_settings → gộp với thông số cũ của project.
+      data.suno_settings = { ...(initial?.suno_settings ?? {}), ...hintSettings() };
+    }
+    if (!isEdit) {
+      data.suno_settings = { ...toSunoSettings(settings), ...hintSettings() };
+      data.mix_duration_minutes = settings.mixDuration;
+      data.mix_crossfade_seconds = settings.crossfade;
+      data.mix_sample_rate = settings.sampleRate;
+      data.mix_bit_depth = settings.bitDepth;
+    }
     onSubmit(data, {
       autoRun: !isEdit && autoRun !== 'off' ? autoRun : false,
       ownFiles: videoSource === 'ai' ? [] : ownFiles,
@@ -447,8 +507,123 @@ export default function ProjectFormModal({
     'w-full rounded-lg border border-white/10 bg-background px-3 py-2 text-sm text-white outline-none focus:border-accent';
   const labelCls = 'mb-1 block text-xs font-medium text-gray-400';
 
+  /** Ý tưởng Style / Exclude Styles (tuỳ chọn) — thay ô Description cũ. */
+  function hintFields(suffix = '') {
+    return (
+      <div className="space-y-2 rounded-lg border border-white/10 bg-background/40 p-3">
+        <div>
+          <label className={labelCls}>Style (tuỳ chọn){suffix}</label>
+          <textarea
+            className={inputCls}
+            value={styleHint}
+            maxLength={600}
+            onChange={(e) => setStyleHint(e.target.value)}
+            rows={2}
+            placeholder="vd: ấm áp như buổi sáng mùa thu, giai điệu chậm, có tiếng mưa nhẹ…"
+          />
+        </div>
+        <div>
+          <label className={labelCls}>Exclude Styles (tuỳ chọn){suffix}</label>
+          <textarea
+            className={inputCls}
+            value={excludeHint}
+            maxLength={600}
+            onChange={(e) => setExcludeHint(e.target.value)}
+            rows={2}
+            placeholder="vd: không trống dồn, không synth điện tử, không tiếng chuông…"
+          />
+        </div>
+        <p className="text-[11px] text-gray-500">
+          Để trống → ChatGPT web tự đề xuất Style / Exclude. Nếu điền, ý của bạn <b>chắc
+          chắn có trong Styles</b> và ChatGPT web thêm ý tưởng riêng của nó (không chỉ dùng
+          mỗi các ý này); ý trái với nhạc cụ chủ đạo / thể loại được chuyển sang bản gần nhất
+          (vd «năng lượng» ở nhạc thiền → «tươi sáng, nhẹ nhàng hứng khởi»). Exclude: ghi
+          «beatless / không trống» đều hiểu là loại beat / trống. Gõ tiếng Việt được — tool tự
+          dịch sang tiếng Anh.
+        </p>
+      </div>
+    );
+  }
+
+  /** Tạo project (đơn lẻ / lô): phối khí → ô nhạc cụ đổi theo → thể loại → xoay vòng. */
+  function arrangementBlock(batch: boolean) {
+    const lot = batch ? ' (giữ nguyên cả lô)' : '';
+    const genreField = (
+      <div>
+        <label className={labelCls}>Thể loại nhạc{batch ? ' *' : ''}{lot}</label>
+        <MusicStyleInput
+          id={batch ? 'batch-music-styles' : 'single-music-styles'}
+          value={musicStyle}
+          onChange={setMusicStyle}
+          extra={channelStyles}
+          className={inputCls}
+        />
+      </div>
+    );
+    return (
+      <div className="space-y-3 rounded-lg border border-white/10 bg-background/40 p-3">
+        <ArrangementBpmFields
+          value={arrValue}
+          onChange={setArr}
+          instrument={instrument}
+          musicStyle={musicStyle}
+          creates={Math.ceil(settings.targetTracks / 2)}
+          parts={['modes']}
+          framed={false}
+        />
+        {arrangement === 'rotate' ? (
+          genreField
+        ) : (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls}>
+                {arrangement === 'orchestral'
+                  ? 'Giọng solo nổi bật (tuỳ chọn)'
+                  : `Nhạc cụ chủ đạo *${lot}`}
+              </label>
+              <InstrumentPicker
+                value={instrument}
+                onChange={setInstrument}
+                extra={channelInstruments}
+                className={inputCls}
+                emptyLabel={
+                  arrangement === 'orchestral'
+                    ? `🤖 Tự chọn theo thể loại (${viOf(genreOpt?.orchestra_solo ?? 'Piano')})`
+                    : '— chọn nhạc cụ —'
+                }
+              />
+            </div>
+            {genreField}
+          </div>
+        )}
+        <ArrangementBpmFields
+          value={arrValue}
+          onChange={setArr}
+          instrument={instrument}
+          musicStyle={musicStyle}
+          creates={Math.ceil(settings.targetTracks / 2)}
+          parts={['rotation']}
+          framed={false}
+        />
+        <p className="text-xs text-gray-500">
+          {arrangement === 'rotate'
+            ? <>Prompt Suno đổi nhạc cụ dẫn giai điệu theo từng lượt Create; thể loại quyết định
+                BPM / nhịp / màu âm. </>
+            : arrangement === 'orchestral'
+              ? <>Prompt Suno là cả dàn nhạc giao hưởng; giọng solo chỉ nổi lên vài đoạn. </>
+              : <>Styles Suno lấy nhạc cụ này làm lead cho mọi bài; thể loại quyết định BPM / nhịp /
+                  màu âm. </>}
+          {scenery
+            ? <>Chế độ chỉ cảnh vật: không ai chơi nhạc cụ trong video.</>
+            : <>Nhân vật trong ảnh bìa / clip chơi{' '}
+                <b>{leadInstrument ? viOf(leadInstrument) : 'nhạc cụ chủ đạo'}</b>.</>}
+        </p>
+      </div>
+    );
+  }
+
   const batchReady =
-    Boolean(instrument.trim()) && Boolean(musicStyle.trim()) &&
+    instrumentOk && Boolean(musicStyle.trim()) &&
     confirmed && count >= 1;
   const needOwnFiles =
     !isEdit && videoSource !== 'ai' && autoRun === 'full' && ownFiles.length === 0;
@@ -457,7 +632,7 @@ export default function ProjectFormModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <form
         onSubmit={submit}
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-surface p-6 shadow-xl"
+        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl bg-surface p-6 shadow-xl"
       >
         <h3 className="mb-4 text-lg font-semibold text-white">
           {isEdit ? 'Edit Project' : 'New Project'}
@@ -487,15 +662,25 @@ export default function ProjectFormModal({
               autoFocus
             />
 
-            <label className={labelCls}>Description</label>
-            <textarea
-              className={`${inputCls} mb-4`}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={2}
-              placeholder="Không khí, bối cảnh, câu chuyện — AI bám vào đây khi viết prompt"
-            />
+            {isEdit && (initial?.description ?? '').trim() !== '' && (
+              <>
+                <label className={labelCls}>
+                  Description (cũ — vẫn gửi cho AI; xoá trống nếu đã chuyển sang Style bên dưới)
+                </label>
+                <textarea
+                  className={`${inputCls} mb-4`}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  rows={2}
+                />
+              </>
+            )}
+            <div className="mb-4">{hintFields()}</div>
 
+            {!isEdit ? (
+              <div className="mb-4">{arrangementBlock(false)}</div>
+            ) : (
+              <>
             <div className="mb-4 grid grid-cols-2 gap-3">
               <div>
                 <label className={labelCls}>Nhạc cụ {isEdit ? '' : '*'}</label>
@@ -525,6 +710,8 @@ export default function ProjectFormModal({
                     cụ này</b> (piano → ngồi đánh piano); Styles Suno lấy nhạc cụ này làm lead, </>}
               thể loại quyết định BPM / nhịp / màu âm.
             </p>
+              </>
+            )}
             <div className="mb-4">{channelSelect('')}</div>
             {!isEdit && <div className="mb-4">{styleSelect('')}</div>}
             <div className="mb-4">{modeSelects('')}</div>
@@ -554,6 +741,16 @@ export default function ProjectFormModal({
             </div>
             {!isEdit && (
               <div className="mb-4">
+                <CreationSettingsFields
+                  value={settings}
+                  onChange={setSettings}
+                  instrument={instrument}
+                  musicStyle={musicStyle}
+                />
+              </div>
+            )}
+            {!isEdit && (
+              <div className="mb-4">
                 {autoModeSelect(autoRun, (v) => setAutoRun(v as 'off' | AutoRunMode), true)}
               </div>
             )}
@@ -575,39 +772,17 @@ export default function ProjectFormModal({
 
             <div>
               <label className={labelCls}>Số lượng sản phẩm *</label>
-              <input
-                type="number"
+              <NumberInput
                 min={1}
                 max={50}
                 className={inputCls}
                 value={count}
-                onChange={(e) =>
-                  setCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))
-                }
+                fallback={count}
+                onChange={setCount}
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={labelCls}>Nhạc cụ * (giữ nguyên cả lô)</label>
-                <InstrumentPicker
-                  value={instrument}
-                  onChange={setInstrument}
-                  extra={channelInstruments}
-                  className={inputCls}
-                />
-              </div>
-              <div>
-                <label className={labelCls}>Thể loại nhạc * (giữ nguyên cả lô)</label>
-                <MusicStyleInput
-                  id="batch-music-styles"
-                  value={musicStyle}
-                  onChange={setMusicStyle}
-                  extra={channelStyles}
-                  className={inputCls}
-                />
-              </div>
-            </div>
+            {arrangementBlock(true)}
 
             {channelSelect('(cả lô)')}
 
@@ -638,42 +813,15 @@ export default function ProjectFormModal({
               />
             </div>
 
-            <div>
-              <label className={labelCls}>Số bài nhạc Suno mỗi project</label>
-              <input
-                type="number"
-                min={1}
-                max={15}
-                className={inputCls}
-                value={tracksPerProject}
-                onChange={(e) =>
-                  setTracksPerProject(
-                    Math.max(1, Math.min(15, Number(e.target.value) || 15))
-                  )
-                }
-              />
-              <p className="mt-1 text-xs text-gray-500">
-                Mix cần tối thiểu 15 track — để dưới 15 chỉ dùng khi thử nghiệm.
-              </p>
-            </div>
+            {hintFields(' (áp dụng cả lô)')}
 
-            <div>
-              <label className={labelCls}>Độ dài video mỗi project (phút)</label>
-              <input
-                type="number"
-                min={1}
-                max={720}
-                className={inputCls}
-                value={mixDuration}
-                onChange={(e) =>
-                  setMixDuration(Math.max(1, Math.min(720, Number(e.target.value) || 120)))
-                }
-              />
-              <p className="mt-1 text-xs text-gray-500">
-                Tổng thời lượng mix = độ dài video. Nhạc được lặp nhiều vòng, mỗi vòng
-                shuffle đủ các bài, 1 bài không lặp lại trong ~nửa số bài kế tiếp (15 bài → T+7).
-              </p>
-            </div>
+            <CreationSettingsFields
+              value={settings}
+              onChange={setSettings}
+              batch
+              instrument={instrument}
+              musicStyle={musicStyle}
+            />
 
             {autoModeSelect(batchAuto, (v) => setBatchAuto(v as AutoRunMode), false)}
 
@@ -683,7 +831,9 @@ export default function ProjectFormModal({
                 credit — Max Mode luôn bật, 20 credit/lượt)
               </p>
               <p className="mt-1 text-xs text-amber-200/80">
-                {count} sản phẩm × {tracksPerProject} bài. Nhạc tải dạng WAV qua Suno Studio
+                {count} sản phẩm × {createsPerProject} lượt Create ({tracksPerProject} bài — mỗi
+                lượt ra 2 bài, giữ cả 2; 2 bài cùng lượt không xếp cạnh nhau trong Mix). Bài
+                lỗi được thay bằng bài dư, hết bài dư mới Create bù. Nhạc tải dạng WAV qua Suno Studio
                 (Export → Download) — gói Premier dùng Studio không bị tính vào hạn mức 60 lượt
                 tải/tháng. Tool <b>không</b> tự mua thêm credit hay lượt tải — hết credit hoặc
                 Suno báo hết lượt tải giữa chừng thì lô sẽ dừng an toàn và báo lại. Quá
@@ -728,7 +878,7 @@ export default function ProjectFormModal({
               batchMode
                 ? batchSaving || !batchReady
                 : saving || Boolean(uploadStatus) || needOwnFiles || !name.trim() ||
-                  (!isEdit && !instrument.trim())
+                  !instrumentOk
             }
             className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
           >

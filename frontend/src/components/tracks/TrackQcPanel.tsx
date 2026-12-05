@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  trackAudioUrl, useAnalyzeTracks, useFlagTrack, usePatchMix,
+  trackAudioUrl, useAcceptTrack, useAnalyzeTracks, useFlagTrack, usePatchMix,
   useRegenerateTracks, useRemuxVideo, useSetAutoRegen, useTrackQc,
 } from '../../api/trackQc';
 import type { QcSegment, QcTrack } from '../../types';
@@ -36,10 +36,14 @@ const errText = (e: unknown) =>
   (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail
   ?? (e as Error)?.message;
 
+/** Máy đo báo lỗi (không tính cờ người dùng tự đánh dấu). */
+const machineError = (t: QcTrack) => !t.accepted && t.issues.some((i) => i.level === 'error');
+
 export default function TrackQcPanel({ projectId }: { projectId: number }) {
   const { data, isLoading } = useTrackQc(projectId);
   const analyze = useAnalyzeTracks(projectId);
   const flag = useFlagTrack(projectId);
+  const accept = useAcceptTrack(projectId);
   const regen = useRegenerateTracks(projectId);
   const patch = usePatchMix(projectId);
   const remux = useRemuxVideo(projectId);
@@ -148,6 +152,14 @@ export default function TrackQcPanel({ projectId }: { projectId: number }) {
               onClick={() => flag.mutate({ track_id: t.track_id, flagged: !t.manual_flag })}>
               {t.manual_flag ? '↩ Bỏ đánh dấu lỗi' : '🚩 Đánh dấu bài này lỗi'}
             </button>
+            {(t.accepted || machineError(t)) && (
+              <button className="rounded bg-white/5 px-2 py-1 hover:bg-white/10"
+                disabled={accept.isPending}
+                title="Máy đo có thể nhầm (vd tiếng sax nhiều hơi thổi bị đo là rè/xì). Bài đã duyệt không bị tự tạo lại."
+                onClick={() => accept.mutate({ track_id: t.track_id, accepted: !t.accepted })}>
+                {t.accepted ? '↩ Bỏ duyệt' : '✓ Nghe ổn — bỏ qua lỗi máy đo'}
+              </button>
+            )}
             {t.is_suno && (
               <label className="flex items-center gap-1 rounded bg-white/5 px-2 py-1">
                 <input type="checkbox" checked={selected.has(t.track_id)}
@@ -185,8 +197,8 @@ export default function TrackQcPanel({ projectId }: { projectId: number }) {
             <b>🤖 Tự tạo lại Suno khi phát hiện bài lỗi</b>
           </label>
           <p className="pl-6 text-gray-400">
-            Sau mỗi lần mix xong: rà soát → bài Suno lỗi được thay tự động (bài dự phòng 0 credit
-            trước, rồi Create tối đa {data.auto_limits.max_creates_per_track} lượt/bài ≈{' '}
+            Sau mỗi lần mix xong: rà soát → bài Suno lỗi bị LOẠI và thay bằng bài MỚI (prompt mới:
+            đổi giọng/BPM/motif, giữ nhạc cụ chủ đạo; bài có sẵn từ prompt khác 0 credit trước, rồi Create tối đa {data.auto_limits.max_creates_per_track} lượt/bài ≈{' '}
             {data.auto_limits.max_creates_per_track * data.credits_per_create} credit, tối đa{' '}
             {data.auto_limits.max_tracks} bài/lượt) → tự «Vá mix» → mới dựng video bằng bản đã vá.
             Hết credit thì dừng, không tự mua.
@@ -263,6 +275,7 @@ export default function TrackQcPanel({ projectId }: { projectId: number }) {
                 )}
                 {trackBadge(t)}
                 {t.manual_flag && <span className="text-red-300">🚩 bạn đánh dấu</span>}
+                {t.accepted && <span className="text-emerald-300">✓ bạn đã duyệt</span>}
                 <span className="flex-1 truncate text-gray-200" title={t.filename}>{t.filename}</span>
                 <span className="text-gray-500">{fmt(t.duration)}</span>
                 <button className="rounded bg-white/5 px-2 py-0.5 hover:bg-white/10"
@@ -271,6 +284,15 @@ export default function TrackQcPanel({ projectId }: { projectId: number }) {
                   onClick={() => flag.mutate({ track_id: t.track_id, flagged: !t.manual_flag })}>
                   {t.manual_flag ? '↩' : '🚩'}
                 </button>
+                {(t.accepted || machineError(t)) && (
+                  <button className="rounded bg-white/5 px-2 py-0.5 hover:bg-white/10"
+                    disabled={accept.isPending}
+                    title={t.accepted ? 'Bỏ duyệt (máy đo lại báo lỗi)'
+                      : 'Nghe ổn — bỏ qua lỗi máy đo (không tự tạo lại bài này)'}
+                    onClick={() => accept.mutate({ track_id: t.track_id, accepted: !t.accepted })}>
+                    {t.accepted ? '↩✓' : '✓ Ổn'}
+                  </button>
+                )}
               </div>
               {t.issues.length > 0 && (
                 <ul className="mt-1 list-disc pl-6 text-gray-400">
@@ -313,8 +335,9 @@ export default function TrackQcPanel({ projectId }: { projectId: number }) {
         </div>
         {confirming && (
           <div className="rounded bg-yellow-500/10 p-2 text-xs text-yellow-200">
-            Thay {sel.length} bài. {freeCount > 0 && `${freeCount} bài có bản dự phòng cùng prompt → thử trước, 0 credit. `}
-            Nếu không đạt sẽ Create lại bằng đúng prompt của bài đó: tối đa {sel.length * maxCreates} lượt
+            Thay {sel.length} bài. Bài lỗi bị LOẠI hẳn — không dùng lại prompt đã sinh ra nó.{' '}
+            {freeCount > 0 && `${freeCount} bài có sẵn bài tạo từ prompt mới trước đó → thử trước, 0 credit. `}
+            Nếu không đạt sẽ Create bài MỚI bằng prompt MỚI (đổi giọng/BPM/motif, giữ nhạc cụ chủ đạo): tối đa {sel.length * maxCreates} lượt
             ≈ {sel.length * maxCreates * cpc} credit Suno (thường ít hơn). Không tự mua credit.
             Đừng đóng cửa sổ Cốc Cốc Suno trong lúc chạy.
             <div className="mt-2 flex gap-2">

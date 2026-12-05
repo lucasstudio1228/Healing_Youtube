@@ -19,7 +19,9 @@ router = APIRouter(tags=["mixes"])
 
 _OUTPUTS_ROOT = Path(__file__).parent.parent.parent / "outputs"
 DB_PATH = str(Path(__file__).parent.parent.parent / "data" / "app.db")
-MIN_TRACKS = 15
+# 2026-12-02 bỏ luật bắt buộc 15 bài: mix được với bất kỳ số bài nào (≥1);
+# playlist_generator tự giãn T+k khi library nhỏ (1 bài = lặp chính nó).
+MIN_TRACKS = 1
 # Chất lượng tối đa, không nén: luôn xuất 32-bit float.
 FORCED_BIT_DEPTH = 32
 MIN_SAMPLE_RATE = 44100
@@ -232,15 +234,20 @@ def start_mix_for_project(project_id: int, *, force_video: bool = False,
             raise RuntimeError(f"Project {project_id} không tồn tại")
         # Thời lượng/crossfade theo cài đặt đã lưu của project (tab Audio) —
         # KHÔNG dùng mặc định cứng của MixCreate.
+        from backend import project_settings
         data = data or MixCreate(
             duration_minutes=project.mix_duration_minutes or 120.0,
             crossfade_seconds=project.mix_crossfade_seconds or 5.0,
+            sample_rate=project_settings.normalize_sample_rate(
+                getattr(project, "mix_sample_rate", 0)),
+            bit_depth=project_settings.normalize_bit_depth(
+                getattr(project, "mix_bit_depth", 32)),
         )
         tracks = session.exec(
             select(Track).where(Track.project_id == project_id)).all()
         if len(tracks) < MIN_TRACKS:
             raise RuntimeError(
-                f"Cần tối thiểu {MIN_TRACKS} track, hiện có {len(tracks)}")
+                "Project chưa có track nào — thêm nhạc trước khi Mix.")
         if job_manager.is_busy():
             raise RuntimeError("Đang có 1 mix render khác — bỏ qua auto-continue.")
         mix = _submit_mix_job(session, project_id, data, tracks,
@@ -257,7 +264,7 @@ def create_mix(project_id: int, data: MixCreate,
         select(Track).where(Track.project_id == project_id)).all()
     if len(tracks) < MIN_TRACKS:
         raise HTTPException(
-            400, f"Cần tối thiểu {MIN_TRACKS} track, hiện có {len(tracks)}")
+            400, "Project chưa có track nào — thêm nhạc trước khi Mix.")
     if job_manager.is_busy():
         raise HTTPException(409, "Đang có 1 mix render. Vui lòng đợi hoàn tất.")
 

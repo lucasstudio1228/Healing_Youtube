@@ -100,6 +100,32 @@ class VideoEffects(BaseModel):
     framing: Literal["fit", "fill", "blur"] = "fit"
 
 
+class ProjectSunoSettings(BaseModel):
+    """Thông số Suno chọn ngay khi tạo project (bỏ trống = mặc định SunoConfig)."""
+    preferred_model: Optional[str] = Field(default=None, max_length=40)
+    target_tracks: Optional[int] = Field(default=None, ge=1, le=60)
+    preferred_duration_seconds_min: Optional[int] = Field(default=None, ge=30, le=1200)
+    preferred_duration_seconds_max: Optional[int] = Field(default=None, ge=30, le=1200)
+    minimum_duration_seconds: Optional[int] = Field(default=None, ge=10, le=1200)
+    allow_model_fallback: Optional[bool] = None
+    auto_continue_workflow: Optional[bool] = None
+    # Phối khí (2026-12-01): single = 1 nhạc cụ chủ đạo cho mọi bài (mặc định),
+    # rotate = mỗi bài 1 nhạc cụ chủ đạo khác (xoay vòng rotate_instruments),
+    # orchestral = mỗi bài như 1 dàn nhạc giao hưởng.
+    arrangement: Optional[Literal["single", "rotate", "orchestral"]] = None
+    rotate_instruments: Optional[list[str]] = Field(default=None, max_length=8)
+    # BPM mong muốn ghi vào prompt Suno (0/None = tự động theo thể loại).
+    bpm: Optional[int] = Field(default=None, ge=0, le=160)
+    # Ý tưởng bổ sung cho AI Music Producer (tuỳ chọn, 2026-12-02): Style muốn có
+    # và Exclude Styles không muốn — AI kết hợp với ý tưởng riêng, không chỉ dùng chúng.
+    style_hint: Optional[str] = Field(default=None, max_length=600)
+    exclude_hint: Optional[str] = Field(default=None, max_length=600)
+
+
+MixSampleRate = Literal[0, 44100, 48000, 88200, 96000, 176400, 192000]
+MixBitDepth = Literal[24, 32]
+
+
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1)
     description: str = ""
@@ -119,8 +145,15 @@ class ProjectCreate(BaseModel):
     cast_mode: CastMode = "character_pet"
     # Nguồn hình video: AI (mặc định) | video tự quay | trộn — + fps + hiệu ứng.
     video_source: VideoSource = "ai"
-    video_fps: Literal[60, 120] = 120
+    video_fps: Literal[-1, 0, 60, 120] = -1
     video_effects: Optional[VideoEffects] = None
+    # Suno + Mix chọn ngay lúc tạo (2026-11-30) — trang Suno/Mix và chuỗi tự động
+    # đều dùng đúng các số này.
+    suno_settings: Optional[ProjectSunoSettings] = None
+    mix_duration_minutes: float = Field(default=120.0, ge=1, le=720)
+    mix_crossfade_seconds: float = Field(default=5.0, ge=1, le=60)
+    mix_sample_rate: MixSampleRate = 0
+    mix_bit_depth: MixBitDepth = 32
 
 
 class ProjectBulkDelete(BaseModel):
@@ -145,7 +178,7 @@ class ProjectUpdate(BaseModel):
     intro_mode: Optional[IntroMode] = None
     cast_mode: Optional[CastMode] = None
     video_source: Optional[VideoSource] = None
-    video_fps: Optional[Literal[60, 120]] = None
+    video_fps: Optional[Literal[-1, 0, 60, 120]] = None
     video_effects: Optional[VideoEffects] = None
     instrument: Optional[str] = None
     music_style: Optional[str] = None
@@ -156,6 +189,9 @@ class ProjectUpdate(BaseModel):
     # Tổng thời lượng mix/video (phút) + crossfade (giây) — dùng cả cho auto.
     mix_duration_minutes: Optional[float] = Field(default=None, ge=1, le=720)
     mix_crossfade_seconds: Optional[float] = Field(default=None, ge=1, le=60)
+    mix_sample_rate: Optional[MixSampleRate] = None
+    mix_bit_depth: Optional[MixBitDepth] = None
+    suno_settings: Optional[ProjectSunoSettings] = None
 
 
 class ProjectResponse(BaseModel):
@@ -171,7 +207,7 @@ class ProjectResponse(BaseModel):
     intro_mode: str = "thumbnail"
     cast_mode: str = "character_pet"
     video_source: str = "ai"
-    video_fps: int = 120
+    video_fps: int = -1
     video_effects: dict = Field(default_factory=dict)
     own_clip_count: int = 0
     instrument: str = ""
@@ -182,6 +218,9 @@ class ProjectResponse(BaseModel):
     batch_id: Optional[str] = None
     mix_duration_minutes: float = 120.0
     mix_crossfade_seconds: float = 5.0
+    mix_sample_rate: int = 0
+    mix_bit_depth: int = 32
+    suno_settings: dict = Field(default_factory=dict)
     # Kênh đã chọn (None = chưa chọn) + kênh THỰC SỰ dùng khi đăng nháp (đã chọn,
     # hoặc khớp theo nhạc cụ + thể loại với project cũ chưa chọn).
     channel_id: Optional[int] = None
@@ -194,7 +233,8 @@ class BatchCreate(BaseModel):
     count: int = Field(ge=1, le=50)
     # Nhạc cụ + thể loại nhạc: giữ nguyên cả lô, là đầu vào của mọi prompt
     # (Suno/Gemini/Flow). Kênh đăng nháp = channel_id (không cần khớp).
-    instrument: str = Field(min_length=1)
+    # Rỗng được khi phối khí = rotate / orchestral (router tự suy ra nhạc cụ).
+    instrument: str = ""
     music_style: str = Field(min_length=1)
     channel_name: str = ""
     # Kênh YouTube cho cả lô — kênh nào cũng nhận nhạc cụ/thể loại nào.
@@ -212,10 +252,14 @@ class BatchCreate(BaseModel):
     max_create_actions: Optional[int] = None
     # Tổng thời lượng mix/video (phút) cho MỖI project trong lô.
     mix_duration_minutes: float = Field(default=120.0, ge=1, le=720)
+    mix_crossfade_seconds: float = Field(default=5.0, ge=1, le=60)
+    mix_sample_rate: MixSampleRate = 0
+    mix_bit_depth: MixBitDepth = 32
+    suno_settings: Optional[ProjectSunoSettings] = None
     # True = «Auto Audio»: mỗi sản phẩm chỉ Suno → Mix (không video / YouTube).
     audio_only: bool = False
     # Video final cho cả lô (AI clip): fps + hiệu ứng (video tự quay chỉ ở project đơn).
-    video_fps: Literal[60, 120] = 120
+    video_fps: Literal[-1, 0, 60, 120] = -1
     video_effects: Optional[VideoEffects] = None
 
 

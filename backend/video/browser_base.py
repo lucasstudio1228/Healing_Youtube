@@ -168,13 +168,26 @@ def start_playwright():
     return pw
 
 
+_SITE_LABELS = {"chatgpt": "ChatGPT", "gemini": "Gemini", "flow": "Google Flow",
+                "suno": "Suno"}
+
+
 class BrowserSession:
     """Bọc 1 persistent browser context. Dùng như context manager."""
 
     def __init__(self, headless: Optional[bool] = None,
                  profile_dir: Optional[Path] = None,
-                 site: Optional[str] = None):
+                 site: Optional[str] = None,
+                 label: Optional[str] = None,
+                 hide: Optional[bool] = None):
         self._pw = None
+        # Ẩn/hiện cửa sổ (browser_windows): hide=None theo cài đặt «tự ẩn»,
+        # False = cửa sổ người dùng tự mở để đăng nhập/theo dõi → luôn hiện.
+        self.hide = hide
+        self.label = label or _SITE_LABELS.get(site or "") or (
+            "Suno" if profile_dir and Path(profile_dir).name.lower().find("suno") >= 0
+            else "Trình duyệt")
+        self.window_id: Optional[str] = None
         self.context = None
         self._old_policy = None
         self.headless = BROWSER.headless if headless is None else headless
@@ -194,8 +207,8 @@ class BrowserSession:
         except Exception as e:
             raise RuntimeError(
                 "Chưa cài Playwright. Trong .venv chạy:\n"
-                "  .venv\\Scripts\\pip.exe install playwright\n"
-                "  .venv\\Scripts\\playwright.exe install chromium"
+                "  python -m pip install playwright\n"
+                "  python -m playwright install chromium"
             ) from e
 
         # Windows: Playwright cần ProactorEventLoop để spawn subprocess trình
@@ -244,7 +257,7 @@ class BrowserSession:
             except Exception as e:
                 raise RuntimeError(
                     "Chưa tải được Chromium cho tool. Hãy chạy thủ công 1 lần:\n"
-                    "  .venv\\Scripts\\playwright.exe install chromium\n"
+                    "  python -m playwright install chromium\n"
                     f"(chi tiết: {type(e).__name__}: {e})"
                 ) from e
 
@@ -285,12 +298,19 @@ class BrowserSession:
             raise RuntimeError(
                 "Không mở được trình duyệt cho automation. Hãy tải trình duyệt "
                 "cho Playwright (1 lần):\n"
-                "  .venv\\Scripts\\playwright.exe install chromium\n"
+                "  python -m playwright install chromium\n"
                 f"(chi tiết: {type(last_err).__name__}: {last_err})"
             ) from last_err
 
         self.context.set_default_timeout(BROWSER.action_timeout_ms)
         self.context.set_default_navigation_timeout(BROWSER.nav_timeout_ms)
+        if not self.headless:
+            try:
+                from . import browser_windows
+                page = self.context.pages[0] if self.context.pages else None
+                self.window_id = browser_windows.track(page, self.label, hide=self.hide)
+            except Exception:
+                self.window_id = None
 
     def __exit__(self, *exc):
         # Dọn dẹp KHÔNG được ném lỗi: trình duyệt đã sập/bị đóng tay thì
@@ -298,6 +318,13 @@ class BrowserSession:
         # bị đầu độc) và không che mất lỗi gốc của job.
         ctx, pw = self.context, self._pw
         self.context, self._pw = None, None
+        if self.window_id:
+            try:
+                from . import browser_windows
+                browser_windows.forget(self.window_id)
+            except Exception:
+                pass
+            self.window_id = None
         try:
             if ctx:
                 try:
@@ -455,7 +482,19 @@ def wait_for_manual_login(page, ready_selectors: list[str],
     Chờ tới khi UI đã sẵn sàng (đã đăng nhập). Nếu quá timeout → raise với
     hướng dẫn rõ ràng.
     """
-    if query_first(page, ready_selectors, timeout_ms=timeout_sec * 1000):
+    first = min(20, timeout_sec)
+    if query_first(page, ready_selectors, timeout_ms=first * 1000):
+        return
+    # Chưa sẵn sàng sau ~20s → có thể cần ĐĂNG NHẬP: popup trên tool (cửa sổ
+    # đang ẩn thì người dùng bấm «Hiện trình duyệt»). Tool không nhập gì.
+    try:
+        from .browser_windows import attention
+        attention(page, f"{site_name}: chưa thấy giao diện sẵn sàng — có thể cần bạn TỰ "
+                        "đăng nhập/xác minh trong cửa sổ trình duyệt.", site_name)
+    except Exception:
+        pass
+    if timeout_sec > first and query_first(page, ready_selectors,
+                                           timeout_ms=(timeout_sec - first) * 1000):
         return
     raise RuntimeError(
         f"Chưa đăng nhập {site_name} hoặc giao diện đã đổi. "

@@ -61,7 +61,7 @@ def run_monitor_browser(project_id: int, progress_cb: Callable[[str, float], Non
     recorded: list = [None, 0.0]
     state = ""
     progress_cb(f"Đang mở trình duyệt {label} (profile của tool)…", 5.0)
-    with BrowserSession(headless=False, site=site) as bs:
+    with BrowserSession(headless=False, site=site, hide=False) as bs:
         # ChatGPT: dùng tab sẵn có của persistent context (không để lại tab trống)
         page = (bs.context.pages[0] if site == "chatgpt" and bs.context.pages
                 else bs.new_page())

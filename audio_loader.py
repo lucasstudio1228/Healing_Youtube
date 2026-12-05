@@ -12,7 +12,9 @@ import console  # noqa: F401 - bật UTF-8 output khi import
 
 SUPPORTED_EXTENSIONS = {".wav", ".flac", ".mp3"}
 LOSSY_EXTENSIONS = {".mp3"}
-MIN_TRACKS = 15
+# 2026-12-02 bỏ luật bắt buộc 15 bài: mix được với bất kỳ số bài nào (≥1);
+# playlist_generator tự giãn T+k khi library nhỏ (1 bài = lặp chính nó).
+MIN_TRACKS = 1
 MIN_SAMPLE_RATE = 48000
 
 
@@ -63,7 +65,7 @@ def _probe_mp3(path: str) -> tuple[float, int, int]:
 
 
 def load_library(folder_or_files) -> list[Track]:
-    """Scan library, skip file lỗi (chỉ WARN), raise nếu còn < 15 track hợp lệ."""
+    """Scan library, skip file lỗi (chỉ WARN), raise nếu không còn track hợp lệ nào."""
     paths = _collect_paths(folder_or_files)
     tracks: list[Track] = []
     skipped: list[str] = []
@@ -106,8 +108,7 @@ def load_library(folder_or_files) -> list[Track]:
 
     if len(tracks) < MIN_TRACKS:
         raise ValueError(
-            f"Cần tối thiểu {MIN_TRACKS} track hợp lệ để đảm bảo T+3 shuffle, "
-            f"chỉ tìm thấy {len(tracks)} (đã bỏ qua {len(skipped)} file lỗi)."
+            f"Không có track hợp lệ nào (đã bỏ qua {len(skipped)} file lỗi)."
         )
     return tracks
 

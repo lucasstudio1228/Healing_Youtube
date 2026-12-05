@@ -10,22 +10,29 @@ interface Props {
   savedDuration?: number;
   savedCrossfade?: number;
   onSave?: (durationMinutes: number, crossfadeSeconds: number) => void;
+  // Sample rate / bit depth chọn lúc tạo project (2026-11-30) — đổi ở đây cũng lưu lại.
+  savedSampleRate?: number;
+  savedBitDepth?: number;
+  onSaveFormat?: (sampleRate: number, bitDepth: 24 | 32) => void;
 }
 
 // 0 = Auto (lấy sample rate gốc cao nhất của library, không upsample giả).
-const SAMPLE_RATES = [0, 48000, 88200, 96000, 176400, 192000];
+const SAMPLE_RATES = [0, 44100, 48000, 88200, 96000, 176400, 192000];
 const SR_LABEL: Record<number, string> = {
   0: 'Auto (gốc cao nhất)',
+  44100: '44100 Hz',
   48000: '48000 Hz',
   88200: '88200 Hz',
   96000: '96000 Hz',
   176400: '176400 Hz',
   192000: '192000 Hz',
 };
-const MIN_TRACKS = 15;
+// 2026-12-02 bỏ luật bắt buộc 15 bài — chỉ cần có ít nhất 1 track.
+const MIN_TRACKS = 1;
 
 export default function MixSettingsPanel({
   trackCount, disabled, onStart, savedDuration, savedCrossfade, onSave,
+  savedSampleRate, savedBitDepth, onSaveFormat,
 }: Props) {
   const [duration, setDuration] = useState(savedDuration ?? 120);
   const [crossfade, setCrossfade] = useState(savedCrossfade ?? 5);
@@ -41,8 +48,14 @@ export default function MixSettingsPanel({
     if (duration === savedDuration && crossfade === savedCrossfade) return;
     onSave(duration, crossfade);
   };
-  const [sampleRate, setSampleRate] = useState(0);        // mặc định Auto
-  const [bitDepth, setBitDepth] = useState<24 | 32>(32);  // mặc định 32-bit float
+  const [sampleRate, setSampleRate] = useState(savedSampleRate ?? 0);   // mặc định Auto
+  const [bitDepth, setBitDepth] = useState<24 | 32>(savedBitDepth === 24 ? 24 : 32);
+  useEffect(() => { if (savedSampleRate != null) setSampleRate(savedSampleRate); }, [savedSampleRate]);
+  useEffect(() => { if (savedBitDepth != null) setBitDepth(savedBitDepth === 24 ? 24 : 32); },
+            [savedBitDepth]);
+  const saveFormat = (sr: number, bd: 24 | 32) => {
+    if (onSaveFormat && (sr !== savedSampleRate || bd !== savedBitDepth)) onSaveFormat(sr, bd);
+  };
 
   const enoughTracks = trackCount >= MIN_TRACKS;
 
@@ -89,7 +102,11 @@ export default function MixSettingsPanel({
         <select
           className={inputCls + ' w-40'}
           value={sampleRate}
-          onChange={(e) => setSampleRate(Number(e.target.value))}
+          onChange={(e) => {
+            const sr = Number(e.target.value);
+            setSampleRate(sr);
+            saveFormat(sr, bitDepth);
+          }}
         >
           {SAMPLE_RATES.map((sr) => (
             <option key={sr} value={sr}>
@@ -106,7 +123,10 @@ export default function MixSettingsPanel({
               <input
                 type="radio"
                 checked={bitDepth === bd}
-                onChange={() => setBitDepth(bd as 24 | 32)}
+                onChange={() => {
+                  setBitDepth(bd as 24 | 32);
+                  saveFormat(sampleRate, bd as 24 | 32);
+                }}
               />
               {bd === 32 ? '32 (float)' : '24'}
             </label>
@@ -121,7 +141,7 @@ export default function MixSettingsPanel({
 
       {!enoughTracks && (
         <div className="rounded-lg bg-yellow-500/10 px-3 py-2 text-xs text-yellow-300">
-          ⚠️ Minimum {MIN_TRACKS} tracks needed ({trackCount} now).
+          ⚠️ Project chưa có track nào — thêm nhạc trước khi Mix.
         </div>
       )}
 

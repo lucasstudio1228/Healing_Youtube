@@ -17,7 +17,9 @@ from playlist_generator import generate_playlist
 from track_namer import generate_names_with_source
 
 MIN_SAMPLE_RATE = 48000
-MIN_TRACKS = 15
+# 2026-12-02 bỏ luật bắt buộc 15 bài: mix được với bất kỳ số bài nào (≥1);
+# playlist_generator tự giãn T+k khi library nhỏ (1 bài = lặp chính nó).
+MIN_TRACKS = 1
 TOTAL_STEPS = 6
 
 

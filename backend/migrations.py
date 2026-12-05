@@ -512,6 +512,31 @@ def migrate_add_project_video_source():
         conn.close()
 
 
+def migrate_add_project_creation_settings():
+    """
+    M019 (2026-11-30): project.mix_sample_rate (0 = Auto), project.mix_bit_depth
+    (32), project.suno_settings (JSON thông số Suno chọn lúc tạo project).
+    """
+    if not DB_PATH.exists():
+        return
+    conn = _get_conn()
+    try:
+        if not _table_exists(conn, "project"):
+            return
+        for col, ddl in (("mix_sample_rate", "INTEGER DEFAULT 0"),
+                         ("mix_bit_depth", "INTEGER DEFAULT 32"),
+                         ("suno_settings", "TEXT DEFAULT ''")):
+            if not _column_exists(conn, "project", col):
+                print(f"  [Migration M019] Adding project column: {col}")
+                conn.execute(f"ALTER TABLE project ADD COLUMN {col} {ddl}")
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        raise RuntimeError(f"Migration M019 failed: {e}") from e
+    finally:
+        conn.close()
+
+
 def run_all():
     """Gọi hàm này ở startup, trước create_db_and_tables()."""
     migrate_remove_project_api_fields()   # M001
@@ -532,4 +557,5 @@ def run_all():
     migrate_add_project_intro_cast()       # M016 — intro thumbnail + chỉ cảnh vật
     migrate_create_custom_look_table()     # M017 — phong cách kênh tự nhập
     migrate_add_project_video_source()     # M018 — nguồn video + fps + hiệu ứng
+    migrate_add_project_creation_settings()  # M019 — Suno + Mix chọn lúc tạo project
     # Thêm migration mới vào đây theo thứ tự

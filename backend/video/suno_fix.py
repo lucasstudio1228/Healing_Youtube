@@ -3,11 +3,15 @@ video/suno_fix.py — "Tạo lại Suno" cho TỪNG bài lỗi (sau khi mix xong
 
 Người dùng thấy bài lỗi ở tab Audio (máy rà soát track_qc hoặc tự đánh dấu) →
 bấm nút → job này thay ĐÚNG bài đó, các bài khác giữ nguyên:
-  1. Bài Suno ĐÃ CÓ cùng prompt mà chưa dùng — bản còn lại của cùng lượt
-     Create + các bài của lượt "tạo lại" trước (fixN:pK / reqN:pK) kể cả lần
-     trước tải hỏng — KHÔNG tốn credit, chỉ tải + kiểm.
-  2. Không có / cũng lỗi → Create lại bằng ĐÚNG prompt của bài đó
-     (prompt_plan), tối đa `max_creates_per_track` lượt/bài (~10 credit/lượt).
+  Bài bị đánh đỏ = LOẠI HẲN, kể cả prompt đã sinh ra nó (người dùng 2026-12-03:
+  «phải thay đổi prompt để tạo bài khác, không tạo y nguyên prompt đấy»):
+  1. Bài Suno ĐÃ CÓ của cùng lượt mà prompt KHÁC prompt bài bị loại (bài của
+     lượt "tạo lại" trước bằng prompt mới, kể cả lần trước tải hỏng) — KHÔNG tốn
+     credit, chỉ tải + kiểm. Bản anh em cùng lượt Create (cùng prompt) KHÔNG dùng.
+  2. Không có / cũng lỗi → Create bằng prompt MỚI (suno_prompt.fresh_track_prompt:
+     giọng/BPM/motif/diễn tiến khác, giữ nhạc cụ chủ đạo của lượt; lỗi rè/xì thì
+     thêm bản ít cao tần), mỗi lượt Create 1 prompt mới chưa dùng; prompt lưu ở
+     cfg["fix_prompts"][request_id]. Tối đa `max_creates_per_track` lượt/bài.
 Bài mới phải qua CẢ suno_verify (kỹ thuật) lẫn track_qc (rè/méo/hụt tiếng) so
 với các bài cùng project. Ưu tiên bài có độ dài gần bài cũ nhất ⇒ khi vá mix
 theo thứ tự cũ, các đoạn phía sau lệch ít nhất.
@@ -36,6 +40,7 @@ from backend.models import Project, SunoBatch, SunoCandidate, Track
 from backend.storage_maintenance import link_or_copy
 from backend.video import config as vconfig
 from backend.video import suno_verify, track_qc
+from backend.video.suno_prompt import dehiss_variant, fresh_track_prompt
 from backend.video.suno_driver import (SunoBudgetError, SunoDownloadLimit, SunoError,
                                        SunoUIChanged)
 
@@ -66,9 +71,11 @@ def fix_plan(project_id: int, track_ids: list[int]) -> list[dict]:
             if c is None:
                 out.append({"track_id": tid, "suno": False, "spares": 0})
                 continue
+            b = s.get(SunoBatch, c.batch_id)
+            cfg = json.loads((b.config_json if b else None) or "{}")
             out.append({"track_id": tid, "suno": True,
                         "request_id": c.request_id,
-                        "spares": len(_spares(s, c))})
+                        "spares": len(_usable_spares(s, c, cfg))})
     return out
 
 
@@ -95,6 +102,29 @@ def _spares(s: Session, c: SunoCandidate) -> list[SunoCandidate]:
            and r.validation_status != "invalid"
            and r.content_qc_status != "rejected"]
     out.sort(key=lambda r: (r.request_id != c.request_id, -(r.id or 0)))
+    return out
+
+
+def _prompt_of(c: SunoCandidate, cfg: dict) -> Optional[str]:
+    """Styles đã dùng để Create ra bài c (None = không rõ)."""
+    fp = (cfg.get("fix_prompts") or {}).get(c.request_id or "")
+    if fp and fp.get("styles"):
+        return fp["styles"]
+    no = _prompt_no(c.request_id)
+    plan = cfg.get("prompt_plan") or []
+    return plan[no - 1].get("styles") if no and 1 <= no <= len(plan) else None
+
+
+def _usable_spares(s: Session, bad: SunoCandidate, cfg: dict) -> list[SunoCandidate]:
+    """Bài có sẵn (0 credit) dùng được thay bài bị loại: chỉ bài sinh từ prompt
+    KHÁC prompt của bài bị loại (prompt đó đã cho ra bài đỏ → bỏ cả bản anh em)."""
+    bad_p = _prompt_of(bad, cfg)
+    out = []
+    for c in _spares(s, bad):
+        p = _prompt_of(c, cfg)
+        if c.request_id == bad.request_id or p is None or p == bad_p:
+            continue
+        out.append(c)
     return out
 
 
@@ -194,7 +224,7 @@ def _replace_tracks(project_id: int, progress_cb: Callable, *,
         try:
             with _SunoBrowser(dry_run, log, debug_dir=staging / "_debug") as sb:
                 driver = None
-                stats = {"dl_ok": 0, "ui_fail": 0}
+                stats = {"dl_ok": 0, "ui_fail": 0, "noise": 0}
 
                 def drv():
                     nonlocal driver
@@ -264,6 +294,8 @@ def _replace_tracks(project_id: int, progress_cb: Callable, *,
                     c.content_qc_status = "passed" if ok else "rejected"
                     s.add(c); s.commit()
                     if not ok:
+                        if any(i.get("code") == "noise" for i in issues):
+                            stats["noise"] += 1
                         log(f"Bài {c.song_id[:8]} cũng lỗi khi rà soát: "
                             + "; ".join(i["message"] for i in issues
                                         if i["level"] == "error"))
@@ -304,28 +336,45 @@ def _replace_tracks(project_id: int, progress_cb: Callable, *,
                     label = f"[{k + 1}/{n}] {old_t.filename}"
                     report(f"{label}: tìm bài thay thế…", base)
                     chosen: Optional[dict] = None
+                    # Bài lỗi «Rè/xì» (máy đo) → Create bằng bản prompt ít cao tần:
+                    # Create lại đúng prompt cũ gần như luôn rè lại (#86, 9/10 bài).
+                    old_issues = ((report_data.get("tracks") or {}).get(str(tid))
+                                  or {}).get("issues") or []
+                    noisy = any(i.get("code") == "noise" for i in old_issues)
+                    noise_before = stats["noise"]
                     source = ""
 
-                    # 1) Bài đã có cùng prompt (0 credit). Lấy bài đạt đầu tiên
+                    # 1) Bài đã có từ prompt KHÁC (0 credit). Lấy bài đạt đầu tiên
                     #    nằm trong 3–5 phút; không có thì bài đạt tốt nhất.
-                    for sp in _spares(s, old_c):
+                    log(f"{label}: LOẠI bài cũ — không dùng lại prompt đã sinh ra nó "
+                        "(kể cả bản anh em cùng lượt Create).")
+                    for sp in _usable_spares(s, old_c, cfg):
                         report(f"{label}: thử bài có sẵn {sp.song_id[:8]} "
-                               f"({sp.request_id}, cùng prompt, 0 credit)…", base + 5)
+                               f"({sp.request_id}, prompt mới đã tạo trước, 0 credit)…",
+                               base + 5)
                         got = fetch(sp)
                         if got:
                             chosen, source = better(got, chosen, old_dur), "spare"
                             if good(chosen):
                                 break
 
-                    # 2) Create lại bằng đúng prompt của bài này.
+                    # 2) Create bằng prompt MỚI (mỗi lượt 1 prompt chưa dùng).
                     idx = _plan_index(old_c.request_id)
                     creates = 0
                     while chosen is None and creates < max_creates_per_track:
                         if not 0 <= idx < len(plan):
                             log(f"Không tìm thấy prompt cho {old_c.request_id}.")
                             break
+                        fix_prompts = cfg.setdefault("fix_prompts", {})
+                        used = [v.get(k) for v in fix_prompts.values()
+                                for k in ("styles", "base_styles") if v.get(k)]
+                        fresh = fresh_track_prompt(cfg, idx, used)
+                        if fresh is None:
+                            log(f"{label}: không dựng được prompt mới cho lượt #{idx + 1}.")
+                            break
                         if dry_run:
-                            log(f"DRY-RUN: sẽ Create lại bằng prompt #{idx + 1}.")
+                            log(f"DRY-RUN: sẽ Create bằng prompt MỚI (biến thể "
+                                f"{fresh['variant']} của lượt #{idx + 1}).")
                             break
                         if stats["ui_fail"] and not stats["dl_ok"]:
                             raise FixError(
@@ -340,17 +389,30 @@ def _replace_tracks(project_id: int, progress_cb: Callable, *,
                                 f"Credit Suno còn {credits} — không đủ Create "
                                 "(không tự mua thêm).")
                         creates += 1
-                        report(f"{label}: Create lại bằng prompt #{idx + 1} "
-                               f"(lượt {creates}/{max_creates_per_track}, ~"
+                        report(f"{label}: Create bài MỚI bằng prompt mới (biến thể "
+                               f"{fresh['variant']}, cùng nhạc cụ chủ đạo lượt #{idx + 1}; "
+                               f"lượt {creates}/{max_creates_per_track}, ~"
                                f"{CREDITS_PER_CREATE} credit)…", base + 10)
                         d.open_create_page()
                         _configure_create_form(d, cfg, dry_run=False)
                         _pace_create(report)
                         before = d.snapshot_song_ids()
-                        d.fill_styles(plan[idx]["styles"])
-                        d.fill_exclusions(plan[idx]["exclusions"])
+                        styles_x, excl_x = fresh["styles"], fresh["exclusions"]
+                        if noisy or stats["noise"] > noise_before:
+                            styles_x, excl_x = dehiss_variant(styles_x, excl_x)
+                            log(f"{label}: lỗi rè/xì → dùng bản prompt ÍT CAO TẦN (bỏ "
+                                "breathy/âm nền côn trùng-mưa-suối-gió, Mix ấm dịu, "
+                                "Exclude thêm hiss/noise).")
+                        d.fill_styles(styles_x)
+                        d.fill_exclusions(excl_x)
                         batch.create_actions_used += 1
                         req = f"fix{batch.create_actions_used}:p{idx + 1}"
+                        fix_prompts[req] = {"styles": styles_x, "exclusions": excl_x,
+                                            "base_styles": fresh["styles"],
+                                            "variant": fresh["variant"],
+                                            "replaces": old_c.song_id}
+                        batch.config_json = json.dumps(cfg, ensure_ascii=False)
+                        log(f"{req}: prompt mới — {styles_x[:160]}…")
                         _touch(s, batch, message=f"Tạo lại Suno cho {old_t.filename} ({req})…")
                         new = _create_and_wait(s, batch, d, before, credits,
                                                _ASSUMED_SONGS_PER_REQUEST, report, log)

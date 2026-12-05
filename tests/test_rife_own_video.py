@@ -160,7 +160,21 @@ class EffectsTests(unittest.TestCase):
         self.assertEqual(config.normalize_video_effects("not json"),
                          config.DEFAULT_VIDEO_EFFECTS)
         self.assertEqual(config.normalize_video_fps("60"), 60)
-        self.assertEqual(config.normalize_video_fps(30), 120)
+        # Mặc định 2026-12-02 = «Không can thiệp» (-1); «Tự động» (0): 120 khi
+        # slow motion RIFE, còn lại 60; 60/120 người dùng chọn thì giữ nguyên.
+        self.assertEqual(config.normalize_video_fps(30), config.VIDEO_FPS_KEEP)
+        self.assertEqual(config.normalize_video_fps(None), config.VIDEO_FPS_KEEP)
+        self.assertEqual(config.normalize_video_fps("-1"), config.VIDEO_FPS_KEEP)
+        self.assertEqual(config.normalize_video_fps(0), config.VIDEO_FPS_AUTO)
+        self.assertEqual(config.DEFAULT_VIDEO_FPS, config.VIDEO_FPS_KEEP)
+        with self.assertRaises(ValueError):
+            config.resolve_video_fps(config.VIDEO_FPS_KEEP)
+        self.assertEqual(config.source_video_fps(["không-có.mp4"]), 30)
+        self.assertEqual(config.resolve_video_fps(0, slowmo=True, rife_ok=True), 120)
+        self.assertEqual(config.resolve_video_fps(0, slowmo=True, rife_ok=False), 60)
+        self.assertEqual(config.resolve_video_fps(0, slowmo=False, rife_ok=True), 60)
+        self.assertEqual(config.resolve_video_fps(120, slowmo=False, rife_ok=False), 120)
+        self.assertEqual(config.resolve_video_fps(60, slowmo=True, rife_ok=True), 60)
         self.assertEqual(config.normalize_video_source("OWN"), "own")
         self.assertEqual(config.normalize_video_source("x"), "ai")
 

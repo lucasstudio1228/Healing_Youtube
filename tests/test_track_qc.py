@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 import sys
 import tempfile
+import re
 import unittest
 from unittest.mock import patch
 
@@ -17,7 +18,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 import backend.database as bdb
 from backend.models import Project, SunoBatch, SunoCandidate, Track
 from backend.video import config as vconfig, track_qc, suno_fix
-from backend.video import suno_service as ss
+from backend.video import suno_service as ss, suno_prompt
 from backend.video.suno_driver import NewSong, SunoUIChanged
 from backend import mix_patch
 
@@ -104,6 +105,28 @@ class AnalyzeTests(unittest.TestCase):
             rep = track_qc.set_manual_flag(2, "Q", 1, False)
             self.assertEqual(rep["tracks"]["1"]["status"], "ok")
 
+    def test_user_accept_overrides_machine_error(self):
+        """Máy đo báo rè/xì nhưng người dùng nghe thấy ổn → duyệt = ok, không bị tự tạo lại."""
+        with tempfile.TemporaryDirectory() as t,                 patch.object(vconfig, "MEDIA_ROOT", Path(t)):
+            tr = [(i, Path(f).name, f) for i, f in enumerate(self.files[:6])]  # 5 sạch + noisy
+            rep = track_qc.review_tracks(3, "A", tr)
+            self.assertEqual(rep["tracks"]["5"]["status"], "error")
+            track_qc.set_manual_flag(3, "A", 5, True)
+            rep = track_qc.set_accepted(3, "A", 5, True)
+            e = rep["tracks"]["5"]
+            self.assertEqual((e["status"], e["accepted"], e["manual_flag"]), ("ok", True, False))
+            self.assertNotIn(5, rep["manual_flags"])          # duyệt ⇒ gỡ cờ tay
+            rep = track_qc.review_tracks(3, "A", tr)          # rà lại: vẫn giữ duyệt
+            self.assertEqual(rep["tracks"]["5"]["status"], "ok")
+            self.assertIn("noise", {i["code"] for i in rep["tracks"]["5"]["issues"]})
+            rep = track_qc.set_manual_flag(3, "A", 5, True)   # đánh dấu lỗi ⇒ bỏ duyệt
+            self.assertEqual((rep["tracks"]["5"]["status"], rep["tracks"]["5"]["accepted"]),
+                             ("error", False))
+            track_qc.set_manual_flag(3, "A", 5, False)
+            track_qc.set_accepted(3, "A", 5, True)
+            rep = track_qc.set_accepted(3, "A", 5, False)     # bỏ duyệt ⇒ lại lỗi máy đo
+            self.assertEqual(rep["tracks"]["5"]["status"], "error")
+
 
 class ResolveTests(unittest.TestCase):
     def test_follows_replacement_chain(self):
@@ -163,14 +186,14 @@ class PatchMixTests(unittest.TestCase):
 class FakeDriver:
     def __init__(self, makers):
         self.makers = makers        # song_id → hàm tạo audio
-        self.clicks, self.styles, self.n = 0, [], 0
+        self.clicks, self.styles, self.excl, self.n = 0, [], [], 0
         self.page = None
 
     def open_create_page(self): pass
     def read_credits(self): return 500
     def snapshot_song_ids(self): return set()
     def fill_styles(self, s): self.styles.append(s)
-    def fill_exclusions(self, e): pass
+    def fill_exclusions(self, e): self.excl.append(e)
     def close_extra_tabs(self): pass
     def click_create(self): self.clicks += 1
 
@@ -221,7 +244,10 @@ class ReplaceTests(unittest.TestCase):
                    "minimum_duration_seconds": 120,
                    "preferred_duration_seconds_min": 100,
                    "preferred_duration_seconds_max": 300,
-                   "download_min_song_age_sec": 0}
+                   "download_min_song_age_sec": 0,
+                   # bài dự phòng spare-0 đến từ lượt tạo lại trước bằng prompt MỚI
+                   "fix_prompts": {"fix9:p1": {"styles": "style 0 earlier fresh take",
+                                               "exclusions": "x"}}}
             b = SunoBatch(project_id=p.id, idempotency_key="k", phase="COMPLETED",
                           config_json=json.dumps(cfg), staging_dir=str(staging),
                           create_actions_used=5)
@@ -247,6 +273,9 @@ class ReplaceTests(unittest.TestCase):
                                     track_id=t.id, validation_status="valid",
                                     download_status="downloaded", wav_path=f))
             s.add(SunoCandidate(batch_id=b.id, project_id=p.id, song_id="spare-0",
+                                request_id="fix9:p1", title="Song", is_spare=True))
+            # Bản anh em CÙNG lượt Create với bài lỗi (cùng prompt) → không bao giờ dùng.
+            s.add(SunoCandidate(batch_id=b.id, project_id=p.id, song_id="sib-0",
                                 request_id="req1", title="Song", is_spare=True))
             s.commit()
         track_qc.review_project(self.pid)
@@ -260,6 +289,8 @@ class ReplaceTests(unittest.TestCase):
         return res, FakeBrowser.driver
 
     def test_free_spare_used_first(self):
+        """Bài có sẵn từ prompt KHÁC (lượt tạo lại trước) → dùng, 0 credit;
+        bản anh em cùng prompt với bài lỗi thì không."""
         res, drv = self.run_fix({})
         self.assertEqual(len(res["replaced"]), 1)
         r = res["replaced"][0]
@@ -279,23 +310,105 @@ class ReplaceTests(unittest.TestCase):
             self.assertEqual(s.get(SunoBatch, self.bid).create_actions_used, 5)
         rej = vconfig.project_dir(self.pid, "P") / "suno_tracks" / "_rejected" / "song0.wav"
         self.assertTrue(rej.exists())                    # file cũ dời, không xoá
+        with Session(self.eng) as s:
+            sib = s.exec(select(SunoCandidate).where(
+                SunoCandidate.song_id == "sib-0")).one()
+            self.assertEqual((sib.download_status, sib.track_id), ("pending", None))
         rep = track_qc.load_report(self.pid, "P")
         self.assertEqual(rep["replaced"][0]["old_filename"], "song0.wav")
         self.assertEqual(rep["tracks"][str(r["new_track_id"])]["status"], "ok")
 
-    def test_noisy_spare_then_create_with_same_prompt(self):
+    def test_noisy_spare_then_create_with_new_prompt(self):
         noisy = lambda: tone(seed=7) + 0.08 * np.random.default_rng(5).standard_normal(  # noqa: E731
             125 * SR).astype(np.float32)
         res, drv = self.run_fix({"spare-0": noisy})
         r = res["replaced"][0]
         self.assertEqual((r["source"], r["creates"]), ("create", 1))
         self.assertEqual(drv.clicks, 1)
-        self.assertEqual(drv.styles, ["style 0"])        # đúng prompt của bài 1
+        # Bài lỗi bị LOẠI: Create bằng prompt MỚI (không phải "style 0" cũ, không
+        # phải prompt spare đã rè), bài cũ lỗi RÈ/XÌ → thêm bản ít cao tần.
+        self.assertEqual(len(drv.styles), 1)
+        self.assertNotIn(drv.styles[0], ("style 0", "style 0 earlier fresh take"))
+        self.assertTrue(drv.styles[0].startswith("style 0"))
+        self.assertIn("Structure:", drv.styles[0])
+        self.assertIn("rolled-off highs", drv.styles[0])
+        self.assertIn("hiss", drv.excl[0])
+        with Session(self.eng) as s:
+            cfg = json.loads(s.get(SunoBatch, self.bid).config_json)
+        self.assertEqual(cfg["fix_prompts"]["fix6:p1"]["styles"], drv.styles[0])
         with Session(self.eng) as s:
             self.assertEqual(s.get(SunoBatch, self.bid).create_actions_used, 6)
             new_c = s.exec(select(SunoCandidate).where(
                 SunoCandidate.track_id == r["new_track_id"])).one()
             self.assertTrue(new_c.request_id.startswith("fix6:p1"))
+
+    def test_manual_flag_creates_with_new_prompt_without_dehiss(self):
+        """Bài người dùng đánh dấu (máy đo không thấy rè) → LOẠI, Create prompt MỚI
+        (không bản ít cao tần)."""
+        track_qc.set_manual_flag(self.pid, "P", self.tids[1], True)
+        FakeBrowser.driver = FakeDriver({})
+        res = suno_fix.replace_tracks(self.pid, lambda m, p: None,
+                                      track_ids=[self.tids[1]])
+        self.assertEqual(len(res["replaced"]), 1)
+        st = FakeBrowser.driver.styles
+        self.assertEqual(len(st), 1)
+        self.assertNotEqual(st[0], "style 1")
+        self.assertTrue(st[0].startswith("style 1"))
+        self.assertNotIn("rolled-off", st[0])
+        self.assertEqual(FakeBrowser.driver.excl, ["x"])
+
+    def test_fresh_prompt_keeps_lead_changes_key_and_never_repeats(self):
+        """Bài lỗi ở lượt sax (phối khí xoay nhạc cụ) → prompt mới vẫn sax nhưng
+        khác giọng + chưa từng dùng; lần thử sau lại khác lần trước."""
+        base = ("Lead: Solo acoustic piano, warm felt tone. Uplifting meditation, serene. "
+                "The piano alone carries the melody: gentle stepwise lines. Key: D Lydian. "
+                "Harmony on the piano: Dmaj7 – E/D – Bm7 – Dmaj7#11. Tempo: 68 BPM, "
+                "rubato. Mix: warm, wide stereo. Purely instrumental, no vocals.")
+        rot = ["Piano", "Cello", "Violin", "Saxophone"]
+        plan = suno_prompt.build_suno_prompt_plan(
+            base, "vocals, drums", 8, instrument="Piano", arrangement="rotate",
+            rotation=rot)
+        cfg = {"styles": base, "exclusions": "vocals, drums", "prompt_plan": plan,
+               "arrangement": "rotate", "rotate_instruments": rot, "bpm": 0,
+               "creative_context": {"instrument": "Piano", "purpose": ""}}
+        key = lambda t: re.search(r"Key: ([^.]+)", t).group(1)   # noqa: E731
+        lead = lambda t: re.search(r"Lead: ([^.(]+)", t).group(1)  # noqa: E731
+        used, keys = [], {key(plan[3]["styles"])}
+        for _ in range(3):
+            f = suno_prompt.fresh_track_prompt(cfg, 3, used)
+            st = f["styles"]
+            self.assertEqual(lead(st), lead(plan[3]["styles"]))     # vẫn sax
+            self.assertNotIn(key(st), keys)                         # giọng mới
+            self.assertNotIn(st, [p["styles"] for p in plan] + used)
+            self.assertLessEqual(len(st), suno_prompt.STYLES_MAX_CHARS)
+            used.append(st)
+            keys.add(key(st))
+
+    def test_dehiss_variant_drops_airy_words_and_hf_ambience(self):
+        styles = ("Lead: solo tenor saxophone (warm breathy smooth-jazz tone, soft legato "
+                  "phrases). Uplifting meditation. Tempo: 61 BPM. Background, very quiet: "
+                  "Quiet flowing stream, soft pine wind. Structure: intro, outro. Mix: "
+                  "Silky upper mids, wide stereo. Purely instrumental, no vocals. "
+                  "Signature: silky upper mids and a long reverb tail. The saxophone "
+                  "shapes an arch; very soft dynamics; faint night crickets far in the "
+                  "background; gentle but lively, cozy.")
+        out, excl = suno_prompt.dehiss_variant(styles, "vocals, drums")
+        low = out.lower()
+        for gone in ("breathy", "crickets", "stream", "wind", "silky upper mids",
+                     "background, very quiet"):
+            self.assertNotIn(gone, low)
+        for kept in ("lead: solo tenor saxophone (warm smooth-jazz tone", "61 bpm",
+                     "purely instrumental", "gentle but lively", "rolled-off highs"):
+            self.assertIn(kept, low)
+        self.assertEqual(low.count("mix:"), 1)
+        terms = [t.strip() for t in excl.split(",")]
+        self.assertEqual(terms[:2], ["vocals", "drums"])
+        self.assertIn("hiss", terms)
+        self.assertIn("breath noise", terms)
+        # Nền không phải cao tần thì giữ.
+        out2, _ = suno_prompt.dehiss_variant(
+            "Background, very quiet: a slow warm drone pad. Mix: warm.", "")
+        self.assertIn("warm drone pad", out2)
 
     def test_create_prefers_clean_instrument_take(self):
         """Bản 1 của lượt Create lẫn nhạc cụ khác → tải bản 2 (0 credit) và giữ
@@ -342,7 +455,14 @@ class ReplaceTests(unittest.TestCase):
         noisy = lambda: tone(seed=7) + 0.08 * np.random.default_rng(5).standard_normal(  # noqa: E731
             125 * SR).astype(np.float32)
         with Session(self.eng) as s:
-            for sid, rid in (("f-a", "fix6:p1"), ("f-b", "fix6:p1"), ("o-2", "fix7:p2")):
+            b = s.get(SunoBatch, self.bid)
+            cfg = json.loads(b.config_json)
+            cfg["fix_prompts"]["fix6:p1"] = {"styles": "style 0 take B", "exclusions": "x"}
+            b.config_json = json.dumps(cfg)
+            s.add(b)
+            # fix8:p1 = lượt tạo lại KIỂU CŨ (không ghi prompt → coi là prompt cũ) → bỏ.
+            for sid, rid in (("f-a", "fix6:p1"), ("f-b", "fix6:p1"), ("o-2", "fix7:p2"),
+                             ("l-1", "fix8:p1")):
                 s.add(SunoCandidate(batch_id=self.bid, project_id=self.pid, song_id=sid,
                                     request_id=rid, title="Song", is_spare=True,
                                     download_status="failed",
@@ -351,7 +471,10 @@ class ReplaceTests(unittest.TestCase):
         res, drv = self.run_fix({"spare-0": noisy})
         r = res["replaced"][0]
         self.assertEqual((r["source"], r["creates"], drv.clicks), ("spare", 0, 0))
-        self.assertIn(r["new_song_id"], ("f-a", "f-b"))      # cùng prompt #1, không lấy p2
+        self.assertIn(r["new_song_id"], ("f-a", "f-b"))      # lượt #1 prompt mới, không lấy p2
+        with Session(self.eng) as s:
+            l1 = s.exec(select(SunoCandidate).where(SunoCandidate.song_id == "l-1")).one()
+            self.assertEqual(l1.download_status, "failed")    # không đụng tới
 
 
 if __name__ == "__main__":

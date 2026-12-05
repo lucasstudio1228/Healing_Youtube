@@ -187,22 +187,25 @@ def owned_paths(project_id: int, project_name: str | None,
     """(root, path) các thư mục THUỘC project (chỉ những cái đang tồn tại)."""
     if not isinstance(project_id, int) or project_id <= 0:
         raise ProjectCleanupError("Project ID không hợp lệ để xoá dữ liệu.")
-    from backend.video.config import project_folder_name
+    from backend.video.config import media_containers, project_folder_name
 
     media_names = {
         str(project_id), f"project_{project_id}",
         project_folder_name(project_name, project_id),
     }
-    if roots.media.exists():
-        # ID suffix is an ownership marker, so old names after a rename remain
-        # owned. Bare legacy names are ambiguous and deliberately not guessed.
-        media_names.update(
-            item.name for item in roots.media.iterdir()
-            if item.name.endswith(f" (#{project_id})"))
+    # media/<tên> (project cũ) và media/<YYYY-MM>/<ngày tên> (từ 2026-11-30).
+    found: set[Path] = set()
+    for folder in media_containers(roots.media):
+        if folder.is_dir():
+            # ID suffix is an ownership marker, so old names after a rename remain
+            # owned. Bare legacy names are ambiguous and deliberately not guessed.
+            found.update(item for item in folder.iterdir()
+                         if item.name.endswith(f" (#{project_id})"))
+    found.update(roots.media / name for name in media_names)
     candidates = [(roots.outputs, roots.outputs / str(project_id)),
                   (roots.stems, roots.stems / str(project_id)),
                   (roots.suno, roots.suno / f"project_{project_id}")]
-    candidates.extend((roots.media, roots.media / name) for name in sorted(media_names))
+    candidates.extend((roots.media, path) for path in sorted(found))
     return [(root, path) for root, path in candidates if path.exists()]
 
 

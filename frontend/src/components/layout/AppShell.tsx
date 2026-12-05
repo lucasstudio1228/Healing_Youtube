@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import Sidebar from './Sidebar';
 import TaskBar from './TaskBar';
+import { BrowserAlertPopup, BrowserControl } from './BrowserControl';
 import { SettingsModal } from '../settings/SettingsModal';
 import { useSettings } from '../../api/settings';
 
@@ -24,6 +25,7 @@ export default function AppShell({ title, actions, children }: Props) {
           <h1 className="text-xl font-semibold text-white">{title}</h1>
           <div className="flex flex-wrap items-center justify-end gap-2">
             {actions}
+            <BrowserControl />
             <button
               onClick={() => setSettingsOpen(true)}
               className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-sm text-gray-400 transition-colors hover:border-violet-500/50 hover:text-white"
@@ -45,6 +47,8 @@ export default function AppShell({ title, actions, children }: Props) {
       </div>
       {/* Luôn hiện tác vụ đang chạy dù đang xem project nào */}
       <TaskBar />
+      {/* Trình duyệt chạy ngầm cần người dùng xử lý → popup Hiện/Đóng */}
+      <BrowserAlertPopup />
 
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>

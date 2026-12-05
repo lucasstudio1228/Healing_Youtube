@@ -5,6 +5,7 @@ import type {
   BatchCreate,
   BatchRun,
   BatchStyleOption,
+  BpmGuideEntry,
   BulkDeleteResult,
   GenreOption,
   InstrumentOption,
@@ -57,7 +58,8 @@ export function useUpdateProject(id: number) {
 // ---------- Sản xuất hàng loạt ----------
 /** Phong cách ảnh cho form tạo lô (chưa có project → route riêng, cùng nguồn config.STYLES). */
 export function useInstrumentCatalog() {
-  return useQuery<{ instruments: InstrumentOption[]; genres: GenreOption[] }>({
+  return useQuery<{ instruments: InstrumentOption[]; genres: GenreOption[];
+                   bpm_guide: BpmGuideEntry[] }>({
     queryKey: ['instrument-catalog'],
     queryFn: async () => (await api.get('/api/projects/instruments')).data,
     staleTime: Infinity,
@@ -152,6 +154,25 @@ function invalidateProjectLists(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ['projects-progress'] });
   qc.invalidateQueries({ queryKey: ['project-trash'] });
   qc.invalidateQueries({ queryKey: ['storage-usage'] });
+}
+
+// ---------- Sắp xếp thư mục theo tháng (theo tool Cover nhạc) ----------
+export interface OrganizeFoldersResult {
+  moved: { id: number; name: string; folder: string }[];
+  already: number;
+  no_files: number;
+  skipped: { id: number; name: string; reason: string }[];
+  db_backup?: string | null;
+}
+
+export function useOrganizeFolders() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      newApi<OrganizeFoldersResult>(() =>
+        api.post('/api/projects/organize-folders', null, { timeout: 900_000 })),
+    onSettled: () => invalidateProjectLists(qc),
+  });
 }
 
 /** Mặc định: chuyển vào Thùng rác (giữ 7 ngày). */

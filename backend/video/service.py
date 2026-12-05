@@ -445,7 +445,9 @@ def step_assemble(project_id: int,
                            "video (hoặc chỉ định audio_path).")
     P = config.PARAMS
     vs = project_video_settings(project_id)
-    source, fps = vs["source"], vs["fps"]
+    source = vs["source"]
+    fps_mode = config.normalize_video_fps(vs["fps"])
+    keep_motion = fps_mode == config.VIDEO_FPS_KEEP   # «Không can thiệp» (mặc định)
     own = [str(p) for p in list_own_clips(project_id, project_name)]
     clips: list[str] = []
     if source in ("ai", "mixed"):
@@ -532,6 +534,19 @@ def step_assemble(project_id: int,
                 bg_hint=str(cover) if cover.exists() else None):
             intro = str(titled_intro)
     seq = [intro, *rest]
+    if keep_motion:
+        # Không làm chậm, không nội suy khung, giữ fps gốc — người dùng tự làm
+        # mượt rồi up video hoàn chỉnh. Chuyển cảnh / màu / khung hình vẫn theo
+        # phần «Hiệu ứng video final».
+        fps = config.source_video_fps(seq)
+        finish["slow_speed"] = 1.0
+        progress_cb(f"Độ mượt: Không can thiệp → giữ tốc độ gốc 1.0x, {fps} fps gốc, "
+                    f"không nội suy khung", 4.8)
+    else:
+        # «Tự động» → 120 (RIFE GPU + slow motion) hoặc 60 (tắt slow motion / không RIFE).
+        fps = config.resolve_video_fps(fps_mode, slowmo=vs["effects"].get("slowmo", True))
+        if fps_mode == config.VIDEO_FPS_AUTO:
+            progress_cb(f"Độ mượt: Tự động → {fps} fps", 4.8)
     src_label = {"ai": "clip AI", "own": "video tự quay",
                  "mixed": "clip AI + video tự quay"}[source]
     head = ("Intro thumbnail → clip đầu một lần" if lead_image
@@ -549,7 +564,7 @@ def step_assemble(project_id: int,
         grade=finish["grade"], transition=finish["transition"],
         lead_image=lead_image, lead_seconds=config.INTRO_THUMBNAIL_SECONDS,
         fps=fps,
-        smooth_slowmo=config.SMOOTH_SLOWMO,
+        smooth_slowmo=config.SMOOTH_SLOWMO and not keep_motion,
         slowmo_cache=config.final_dir(project_id, project_name) / "_slowmo",
         slowmo_workers=config.SLOWMO_WORKERS,
         slowmo_engine=config.SLOWMO_ENGINE,

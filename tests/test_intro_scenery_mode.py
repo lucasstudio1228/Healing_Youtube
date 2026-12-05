@@ -316,7 +316,7 @@ class SceneryThumbnailTests(unittest.TestCase):
 
 # ── Ghép video: intro thumbnail mặc định, font là tuỳ chọn ──────────
 class StepAssembleIntroTests(unittest.TestCase):
-    def _run(self, intro_mode, thumb_ok=True, cast=None):
+    def _run(self, intro_mode, thumb_ok=True, cast=None, fps=None):
         from backend.video import service
         d = TemporaryDirectory()
         self.addCleanup(d.cleanup)
@@ -336,7 +336,8 @@ class StepAssembleIntroTests(unittest.TestCase):
                 thumb.write_bytes(b"png")
             finish = {"transition": "softfade", "blend_seconds": 2.8,
                       "slow_speed": 0.7, "grade": ""}
-            vs = {"source": "ai", "fps": config.DEFAULT_VIDEO_FPS,
+            # Mặc định test = «Tự động» (slow motion RIFE); «Không can thiệp» test riêng.
+            vs = {"source": "ai", "fps": config.VIDEO_FPS_AUTO if fps is None else fps,
                   "effects": config.normalize_video_effects({})}
             with patch.object(service, "_project_intro_mode", return_value=intro_mode), \
                     patch.object(service, "project_video_settings", return_value=vs), \
@@ -381,12 +382,24 @@ class StepAssembleIntroTests(unittest.TestCase):
                 kw = asm.call_args.kwargs
                 self.assertLessEqual(kw["slow_speed"], config.MAX_PLAYBACK_SPEED)
                 self.assertEqual(kw["slow_speed"], 0.7)
-                self.assertEqual(kw["fps"], config.DEFAULT_VIDEO_FPS)
+                self.assertIn(kw["fps"], (60, 120))      # «Tự động» → fps thật
                 self.assertEqual(kw["slowmo_engine"], "rife")
                 self.assertGreaterEqual(kw["blend_seconds"], config.MIN_BLEND_SECONDS)
                 self.assertGreaterEqual(kw["blend_seconds"], 4.2)
                 self.assertTrue(kw["smooth_slowmo"])
                 self.assertTrue(str(kw["slowmo_cache"]).endswith("_slowmo"))
+
+    def test_keep_original_motion_is_default(self):
+        # 2026-12-02 «Độ mượt để mặc định là không can thiệp»: không làm chậm,
+        # không nội suy khung, giữ fps gốc của video nguồn.
+        self.assertEqual(config.DEFAULT_VIDEO_FPS, config.VIDEO_FPS_KEEP)
+        with patch.object(config, "source_video_fps", return_value=30) as sf:
+            _, _, asm, _ = self._run("thumbnail", fps=config.DEFAULT_VIDEO_FPS)
+        sf.assert_called_once()
+        kw = asm.call_args.kwargs
+        self.assertEqual(kw["fps"], 30)
+        self.assertEqual(kw["slow_speed"], 1.0)
+        self.assertFalse(kw["smooth_slowmo"])
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "cần ffmpeg")

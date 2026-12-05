@@ -97,6 +97,12 @@ def _guard_busy(db: Session, project_id: int, allow_queue: bool = False) -> str:
             and head.project_id != project_id):
         return (f"⏳ Đang xếp hàng — chờ {who} xong rồi TỰ chạy "
                 "(không cần bấm lại, đừng đóng tool).")
+    if head.project_id == project_id and head.kind == "suno":
+        # Chính Suno của project này đang chạy (vd bấm «▶ Start» rồi bấm FULL AUTO)
+        # → nói rõ là đã chạy rồi, kết quả/lỗi xem ở ô job bên dưới.
+        raise HTTPException(409, "Suno của project này ĐANG CHẠY rồi (lệnh bấm trước đó) "
+                                 "— không chạy chồng lần 2. Xem tiến trình/lỗi ở ô job "
+                                 "bên dưới; job xong hoặc lỗi thì bấm lại.")
     extra = (f"; đã có {_describe_job(db, jobs[1])} chờ sau" if len(jobs) > 1 else "")
     raise HTTPException(409, f"Worker đang bận: {who}{extra}. Đợi xong rồi bấm lại.")
 
@@ -188,9 +194,16 @@ def suno_generate_styles(project_id: int, body: GenStylesBody,
         # API key chỉ còn dự phòng + dịch.
         pcfg = producer_api_config(api_config, _producer_log, manual=True)
         try:
+            from backend.project_settings import arrangement_of, music_hints
+            arr = arrangement_of(project)
+            hints = music_hints(project)
             result = generate_suno_styles(json.dumps(context, ensure_ascii=False), pcfg,
                                           log=_producer_log, project_title=title,
-                                          creative_brief=brief["music"])
+                                          creative_brief=brief["music"],
+                                          arrangement=arr["arrangement"], bpm=arr["bpm"],
+                                          rotation=arr["rotate_instruments"],
+                                          style_hint=hints["style"],
+                                          exclude_hint=hints["exclude"])
         finally:
             close_producer(pcfg)
 

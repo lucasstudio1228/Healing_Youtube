@@ -51,7 +51,11 @@ export default function ProjectCard({
         <h3 className="text-lg font-semibold text-white">{project.name}</h3>
       </div>
       <p className="mb-4 line-clamp-2 min-h-[2.5rem] text-sm text-gray-400">
-        {project.description || 'No description'}
+        {project.description
+          || [project.suno_settings?.style_hint && `Style: ${project.suno_settings.style_hint}`,
+              project.suno_settings?.exclude_hint && `Exclude: ${project.suno_settings.exclude_hint}`]
+            .filter(Boolean).join(' · ')
+          || 'No description'}
       </p>
       <ProjectProgressView progress={progress} unavailable={progressUnavailable} />
       <div className="mb-4 flex flex-wrap gap-4 text-sm text-gray-300">

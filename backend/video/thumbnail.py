@@ -192,6 +192,19 @@ SUB_FONTS: dict[str, str] = {
 # glyph → rơi về các font này (đủ dấu tiếng Việt).
 _WIDE_FONTS = [_WF + "palab.ttf", _WF + "segoeuib.ttf", _WF + "segoescb.ttf"]
 _SEAL_FONTS = [_WF + "msyhbd.ttc", _WF + "msyh.ttc", _WF + "simsun.ttc"]
+
+# macOS/Linux: đổi đường dẫn font Windows sang font tương đương có trong máy
+# (Windows giữ nguyên). Xem font_paths.py.
+import sys as _sys
+if _sys.platform != "win32":
+    from .font_paths import resolve as _rf, resolve_all as _rfa
+    for _f in FONT_CATALOG:
+        _f["file"] = _rf(_f["file"])
+    SUB_FONTS = {k: _rf(v) for k, v in SUB_FONTS.items()}
+    _TITLE_FONTS = _rfa(_TITLE_FONTS)
+    _SUBTITLE_FONTS = _rfa(_SUBTITLE_FONTS)
+    _WIDE_FONTS = _rfa(_WIDE_FONTS)
+    _SEAL_FONTS = _rfa(_SEAL_FONTS)
 _SAFE_PUNCT = set("·—–’‘“”…•|")
 
 

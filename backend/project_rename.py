@@ -107,11 +107,144 @@ def retitle_manifest(images_dir: Path, new_title: str) -> bool:
     return consistent
 
 
+RENAME_RETRY_DELAYS = (0.5, 1, 2, 3, 4)   # tổng ~10 giây
+
+
+def _rename_dir_retry(old_dir: Path, new_dir: Path, delays=None, sleep=None) -> None:
+    """os.rename nhưng thử lại vài lần khi Windows báo "Access denied" (2026-11-30).
+
+    Ngay sau khi tải/xử lý xong bài, Windows Defender / bộ lập chỉ mục / chính
+    tool thường còn đọc file mới vài giây → đổi tên thư mục bị từ chối tạm thời.
+    Lỗi khác (không tồn tại, trùng tên…) báo ngay, không chờ."""
+    import time
+    delays = RENAME_RETRY_DELAYS if delays is None else delays
+    sleep = sleep or time.sleep
+    for wait in (*delays, None):
+        try:
+            os.rename(old_dir, new_dir)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            sleep(wait)
+
+
+def _locked_files(folder: Path, limit: int = 3) -> list[str]:
+    """Tên các file trong thư mục đang bị chương trình khác giữ (không cho xoá/
+    đổi tên) — để báo người dùng đóng đúng file. Chỉ Windows; lỗi → []."""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                    wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                    wintypes.HANDLE]
+        invalid = wintypes.HANDLE(-1).value
+        found = []
+        for dirpath, _dirs, files in os.walk(folder):
+            for name in files:
+                p = os.path.join(dirpath, name)
+                # DELETE, chia sẻ đọc/ghi/xoá, OPEN_EXISTING — chỉ mở thử, không sửa gì.
+                h = k32.CreateFileW(p, 0x00010000, 7, None, 3, 0, None)
+                if h in (None, invalid):
+                    found.append(os.path.relpath(p, folder))
+                    if len(found) >= limit:
+                        return found
+                else:
+                    k32.CloseHandle(h)
+        return found
+    except Exception:
+        return []
+
+
+def _relocate(session: Session, project: Project, old_dir: Path, new_dir: Path,
+              apply, action: str) -> tuple[bool, int]:
+    """Chuyển thư mục media old_dir → new_dir + thay đường dẫn trong DB + apply()
+    (sửa field project) trong 1 lần, khi project rảnh. Lỗi → trả thư mục về cũ."""
+    from backend.project_cleanup import ProjectBusyError, _guard_idle
+    same_dir = os.path.normcase(str(old_dir)) == os.path.normcase(str(new_dir))
+    try:
+        guard = _guard_idle(session, project.id)
+        guard.__enter__()
+    except ProjectBusyError:
+        raise ProjectBusyError(
+            "Project đang có tác vụ chạy/chờ (Suno/Mix/Video/Upload). Hãy chờ "
+            f"xong hoặc huỷ tác vụ rồi {action}.") from None
+    moved, rows = False, 0
+    try:
+        if old_dir.exists() and not same_dir and new_dir.exists():
+            raise RenameError(f"Đã có thư mục «{new_dir.name}» ở nơi mới — chọn tên khác.")
+        if old_dir.exists() and str(old_dir) != str(new_dir):
+            new_dir.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                _rename_dir_retry(old_dir, new_dir)
+            except OSError as e:
+                held = _locked_files(old_dir)
+                which = (" File đang bị giữ: " + ", ".join(held) + ".") if held else ""
+                raise RenameError(
+                    "Không chuyển được thư mục media — có file của project đang "
+                    "được mở (VLC, trình xem ảnh, Explorer, OneDrive, phần mềm diệt "
+                    f"virus…).{which} Đóng các cửa sổ đó (hoặc đợi 1 phút) rồi thử "
+                    f"lại. ({e})") from e
+            moved = True
+        try:
+            rows = _replace_paths_in_db(session, old_dir, new_dir) if moved else 0
+            apply()
+            session.add(project)
+            session.commit()
+        except Exception:
+            session.rollback()
+            if moved:
+                os.rename(new_dir, old_dir)
+            raise
+        if moved:
+            _replace_paths_in_json(new_dir, old_dir, new_dir)
+    finally:
+        guard.__exit__(None, None, None)
+    return moved, rows
+
+
+def _replace_paths_in_json(folder: Path, old_dir: Path, new_dir: Path) -> int:
+    """Sửa đường dẫn cũ → mới trong các file .json ngay trong thư mục project
+    (vd track_qc.json nếu sau này lưu đường dẫn file). Lỗi thì bỏ qua:
+    đường dẫn cũ chỉ khiến máy đo lại, không hỏng gì."""
+    import json
+    old_s, new_s = str(old_dir), str(new_dir)
+
+    def fix(v):
+        if isinstance(v, str):
+            if v == old_s or v.startswith(old_s + os.sep) or v.startswith(old_s + "/"):
+                return new_s + v[len(old_s):]
+            return v
+        if isinstance(v, list):
+            return [fix(x) for x in v]
+        if isinstance(v, dict):
+            return {k: fix(x) for k, x in v.items()}
+        return v
+
+    changed = 0
+    for f in folder.glob("*.json"):
+        try:
+            text = f.read_text(encoding="utf-8")
+            if old_s not in text and json.dumps(old_s)[1:-1] not in text:
+                continue
+            data = fix(json.loads(text))
+            tmp = f.with_suffix(f.suffix + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, f)
+            changed += 1
+        except Exception:
+            continue
+    return changed
+
+
 def rename_project(session: Session, project: Project, new_name: str,
                    media_root: Path | None = None) -> dict:
     """Đổi tên project + thư mục media + đường dẫn trong DB + prompts.json.
     Raise RenameError / project_cleanup.ProjectBusyError."""
-    from backend.project_cleanup import ProjectBusyError, _guard_idle
     from backend.video import config as vconfig
 
     new_name = clean_name(new_name)
@@ -120,43 +253,11 @@ def rename_project(session: Session, project: Project, new_name: str,
         return {"old_name": old_name, "name": new_name, "changed": False,
                 "moved": False, "db_rows": 0, "manifest": False}
     root = Path(media_root or vconfig.MEDIA_ROOT)
-    old_dir = root / vconfig.project_folder_name(old_name, project.id)
-    new_dir = root / vconfig.project_folder_name(new_name, project.id)
-    same_dir = os.path.normcase(str(old_dir)) == os.path.normcase(str(new_dir))
-
-    try:
-        guard = _guard_idle(session, project.id)
-        guard.__enter__()
-    except ProjectBusyError:
-        raise ProjectBusyError(
-            "Project đang có tác vụ chạy/chờ (Suno/Mix/Video/Upload). Hãy chờ "
-            "xong hoặc huỷ tác vụ rồi đổi tên.") from None
-    moved = False
-    try:
-        if old_dir.exists() and not same_dir and new_dir.exists():
-            raise RenameError(f"Đã có thư mục «{new_dir.name}» — chọn tên khác.")
-        if old_dir.exists() and str(old_dir) != str(new_dir):
-            try:
-                os.rename(old_dir, new_dir)
-            except OSError as e:
-                raise RenameError(
-                    "Không đổi được tên thư mục media — có file của project đang "
-                    "được mở (VLC, trình xem ảnh, Explorer, OneDrive…). Đóng các "
-                    f"cửa sổ đó rồi thử lại. ({e})") from e
-            moved = True
-        try:
-            rows = _replace_paths_in_db(session, old_dir, new_dir) if moved else 0
-            project.name = new_name
-            session.add(project)
-            session.commit()
-        except Exception:
-            session.rollback()
-            if moved:
-                os.rename(new_dir, old_dir)
-            raise
-    finally:
-        guard.__exit__(None, None, None)
-
+    old_dir = vconfig.project_dir(project.id, old_name, root=root,
+                                  created_at=project.created_at)
+    new_dir = old_dir.parent / vconfig.renamed_folder_name(old_dir.name, new_name, project.id)
+    moved, rows = _relocate(session, project, old_dir, new_dir,
+                            lambda: setattr(project, "name", new_name), "đổi tên")
     manifest = False
     try:
         manifest = retitle_manifest(new_dir / vconfig.STEM_IMAGE, new_name)
@@ -166,3 +267,70 @@ def rename_project(session: Session, project: Project, new_name: str,
     return {"old_name": old_name, "name": new_name, "changed": True,
             "moved": moved, "db_rows": rows, "manifest": manifest,
             "folder": new_dir.name}
+
+
+def backup_db(session: Session, keep: int = 5) -> str | None:
+    """Chụp bản sao DB (sqlite backup API — an toàn khi app đang mở) vào
+    <thư mục DB>/backups/app.db.before-organize.<giờ>.bak trước khi dời thư mục
+    hàng loạt; giữ `keep` bản mới nhất. DB trong RAM/không phải SQLite → None."""
+    import sqlite3
+    from datetime import datetime
+    url = session.get_bind().url
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+        return None
+    db_path = Path(url.database)
+    folder = db_path.parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{db_path.name}.before-organize.{datetime.now():%Y%m%d-%H%M%S}.bak"
+    src = sqlite3.connect(str(db_path))
+    try:
+        out = sqlite3.connect(str(dest))
+        try:
+            src.backup(out)
+        finally:
+            out.close()
+    finally:
+        src.close()
+    olds = sorted(folder.glob(f"{db_path.name}.before-organize.*.bak"))
+    for old in olds[:-keep] if keep > 0 else []:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return str(dest)
+
+
+def organize_media(session: Session, media_root: Path | None = None) -> dict:
+    """Xếp thư mục media của MỌI project về chỗ chuẩn
+    media/<YYYY-MM>/<YYYY-MM-DD tên (#id)> (2026-11-30, theo tool Cover nhạc).
+
+    Mỗi project: dời thư mục + thay đường dẫn trong DB trong 1 lần, chỉ khi
+    project rảnh (cùng cơ chế đổi tên). Project đang chạy / file đang mở → bỏ
+    qua, báo lại; bấm lại sau là xếp nốt. Project ở Thùng rác không đụng tới."""
+    from sqlmodel import select
+    from backend.project_cleanup import ProjectBusyError
+    from backend.video import config as vconfig
+
+    root = Path(media_root or vconfig.MEDIA_ROOT)
+    moved, already, missing, skipped = [], 0, 0, []
+    projects = session.exec(select(Project).where(Project.deleted_at.is_(None))
+                            .order_by(Project.id)).all()
+    for project in projects:
+        old_dir = vconfig.project_dir(project.id, project.name, root=root,
+                                      created_at=project.created_at)
+        new_dir = vconfig.organized_dir(root, project.name, project.id,
+                                        project.created_at)
+        if not old_dir.exists():
+            missing += 1          # chưa có file nào — lần tạo sau tự vào chỗ mới
+            continue
+        if os.path.normcase(str(old_dir)) == os.path.normcase(str(new_dir)):
+            already += 1
+            continue
+        try:
+            _relocate(session, project, old_dir, new_dir, lambda: None, "sắp xếp thư mục")
+            moved.append({"id": project.id, "name": project.name,
+                          "folder": str(new_dir.relative_to(root))})
+        except (ProjectBusyError, RenameError) as e:
+            session.rollback()
+            skipped.append({"id": project.id, "name": project.name, "reason": str(e)})
+    return {"moved": moved, "already": already, "no_files": missing, "skipped": skipped}

@@ -16,20 +16,25 @@ export interface Project {
   batch_id?: string | null; // nhóm project cùng 1 lô sản xuất hàng loạt
   mix_duration_minutes?: number;  // tổng thời lượng mix = độ dài video
   mix_crossfade_seconds?: number;
+  mix_sample_rate?: number;      // 0 = Auto (gốc cao nhất)
+  mix_bit_depth?: 24 | 32;
+  suno_settings?: ProjectSunoSettings;
   channel_id?: number | null;          // kênh YouTube người dùng chọn (null = tự tra)
   effective_channel_id?: number | null; // kênh sẽ dùng (đã chọn, hoặc tự khớp)
   effective_channel_name?: string;
   intro_mode?: IntroMode;   // intro 00:00: "thumbnail" (mặc định) | "font"
   cast_mode?: CastMode;     // "character_pet" (mặc định) | "scenery" (chỉ cảnh vật)
   video_source?: VideoSource;   // "ai" (mặc định) | "own" (video tự quay) | "mixed"
-  video_fps?: VideoFps;         // 120 (mặc định) | 60
+  video_fps?: VideoFps;         // -1 = không can thiệp (mặc định) | 0 = tự động | 60 | 120
   video_effects?: VideoEffects; // hiệu ứng video final
   own_clip_count?: number;      // số video tự quay đã tải lên
 }
 
 // Nguồn hình video final: clip AI (mặc định) | video tự quay | trộn cả hai.
 export type VideoSource = "ai" | "own" | "mixed";
-export type VideoFps = 60 | 120;
+// -1 = Không can thiệp (MẶC ĐỊNH 2026-12-02: giữ tốc độ + fps gốc, không nội suy);
+// 0 = Tự động: 120 khi slow motion RIFE, 60 khi tắt slow motion / không có RIFE.
+export type VideoFps = -1 | 0 | 60 | 120;
 // Video không đúng 16:9: vừa khung (viền đen) | lấp đầy (cắt) | nền mờ phía sau.
 export type VideoFraming = "fit" | "fill" | "blur";
 export interface VideoEffects {
@@ -55,6 +60,36 @@ export type IntroMode = "thumbnail" | "font";
 export type CastMode = "character_pet" | "scenery";
 
 // ---------- Sản xuất hàng loạt (batch) ----------
+/** Thông số Suno chọn ngay khi tạo project (thiếu = mặc định cấu hình Suno). */
+export interface ProjectSunoSettings {
+  preferred_model?: string;
+  target_tracks?: number;
+  preferred_duration_seconds_min?: number;
+  preferred_duration_seconds_max?: number;
+  minimum_duration_seconds?: number;
+  allow_model_fallback?: boolean;
+  auto_continue_workflow?: boolean;
+  // Phối khí: 1 nhạc cụ chủ đạo (mặc định) | mỗi bài 1 nhạc cụ khác | dàn giao hưởng.
+  arrangement?: Arrangement;
+  rotate_instruments?: string[];   // danh sách nhạc cụ xoay vòng (chế độ rotate)
+  bpm?: number;                    // 0/không có = Tự động theo thể loại
+  // Ý tưởng bổ sung cho ChatGPT web (tuỳ chọn): Style muốn có / Exclude Styles không muốn.
+  style_hint?: string;
+  exclude_hint?: string;
+}
+
+export type Arrangement = 'single' | 'rotate' | 'orchestral';
+
+export type TempoLevel = 'slow' | 'normal' | 'fast';
+
+export interface BpmGuideEntry {
+  genre: string;     // key thể loại (hoặc "orchestral")
+  label: string;
+  suggest: number;
+  note: string;
+  levels: { level: TempoLevel; label: string; min: number; max: number }[];
+}
+
 export interface BatchCreate {
   count: number;
   instrument: string;       // nhạc cụ — giữ nguyên cả lô (bắt buộc)
@@ -66,6 +101,10 @@ export interface BatchCreate {
   target_tracks?: number | null;
   max_create_actions?: number | null;
   mix_duration_minutes?: number;  // tổng thời lượng mix/video mỗi project
+  mix_crossfade_seconds?: number;
+  mix_sample_rate?: number;      // 0 = Auto (gốc cao nhất)
+  mix_bit_depth?: 24 | 32;
+  suno_settings?: ProjectSunoSettings;
   intro_mode?: IntroMode;
   cast_mode?: CastMode;
   audio_only?: boolean;     // true = AUTO AUDIO: Suno → Mix rồi dừng (không video/YouTube)
@@ -85,6 +124,9 @@ export interface GenreOption {
   label: string;
   bpm: [number, number];
   beatless: boolean;
+  match?: string[];       // từ khoá nhận diện thể loại từ music_style
+  rotation?: string[];    // gợi ý nhạc cụ xoay vòng cho thể loại
+  orchestra_solo?: string; // giọng solo mặc định khi chọn dàn giao hưởng
 }
 
 export interface BatchStyleOption {
@@ -289,6 +331,11 @@ export interface ProjectCreate {
   video_source?: VideoSource;
   video_fps?: VideoFps;
   video_effects?: VideoEffects;
+  mix_duration_minutes?: number;
+  mix_crossfade_seconds?: number;
+  mix_sample_rate?: number;      // 0 = Auto (gốc cao nhất)
+  mix_bit_depth?: 24 | 32;
+  suno_settings?: ProjectSunoSettings;
 }
 
 export interface ProjectUpdate {
@@ -304,6 +351,9 @@ export interface ProjectUpdate {
   suno_idea?: string;
   mix_duration_minutes?: number;
   mix_crossfade_seconds?: number;
+  mix_sample_rate?: number;      // 0 = Auto (gốc cao nhất)
+  mix_bit_depth?: 24 | 32;
+  suno_settings?: ProjectSunoSettings;
   channel_id?: number | null;
   intro_mode?: IntroMode;
   cast_mode?: CastMode;
@@ -596,6 +646,8 @@ export interface QcTrack {
   status: QcStatus;
   issues: QcIssue[];
   manual_flag: boolean;
+  /** người dùng nghe thấy ổn → duyệt, bỏ qua lỗi máy đo */
+  accepted: boolean;
   is_suno: boolean;
   request_id: string | null;
   free_spares: number;

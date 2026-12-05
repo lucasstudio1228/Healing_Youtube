@@ -187,8 +187,9 @@ def create_batch(count: int, instrument: str, music_style: str, video_style: str
                  intro_mode: str = "thumbnail",
                  cast_mode: str = "character_pet",
                  audio_only: bool = False,
-                 video_fps: int = 120,
-                 video_effects: Optional[dict] = None) -> dict:
+                 video_fps: int = -1,
+                 video_effects: Optional[dict] = None,
+                 project_extra: Optional[dict] = None) -> dict:
     """
     Sinh N ý tưởng phân biệt (1 call LLM, KHÔNG tốn credit Suno) → tạo N Project
     cùng batch_id → tạo BatchRun → khởi động thread chạy tuần tự.
@@ -259,7 +260,8 @@ def create_batch(count: int, instrument: str, music_style: str, video_style: str
                                   styles_cycle=styles_cycle, channel_id=channel_id,
                                   intro_mode=intro_mode, cast_mode=cast_mode,
                                   audio_only=audio_only, video_fps=video_fps,
-                                  video_effects=video_effects)
+                                  video_effects=video_effects,
+                                  project_extra=project_extra)
     finally:
         _create_lock.release()
 
@@ -271,9 +273,14 @@ def _create_batch_rows(ideas, count, instrument, music_style, style_key, theme,
                        intro_mode: str = "thumbnail",
                        cast_mode: str = "character_pet",
                        audio_only: bool = False,
-                       video_fps: int = 120,
-                       video_effects: Optional[dict] = None) -> dict:
+                       video_fps: int = -1,
+                       video_effects: Optional[dict] = None,
+                       project_extra: Optional[dict] = None) -> dict:
     from backend.video import config as video_config
+    # Suno (JSON) + crossfade/sample rate/bit depth chọn ở form tạo lô.
+    extra = {k: v for k, v in (project_extra or {}).items()
+             if k in ("mix_crossfade_seconds", "mix_sample_rate", "mix_bit_depth",
+                      "suno_settings") and v is not None}
     batch_key = uuid.uuid4().hex
     fps = video_config.normalize_video_fps(video_fps)
     effects = video_config.normalize_video_effects(video_effects or {})
@@ -288,6 +295,7 @@ def _create_batch_rows(ideas, count, instrument, music_style, style_key, theme,
         # «Auto Audio»: mỗi sản phẩm chỉ Suno → Mix (không video / YouTube).
         "audio_only": bool(audio_only),
         "video_fps": fps, "video_effects": effects,
+        "project_extra": extra,
     }
 
     with Session(engine) as session:
@@ -312,6 +320,7 @@ def _create_batch_rows(ideas, count, instrument, music_style, style_key, theme,
                 mix_duration_minutes=float(mix_duration_minutes),
                 video_source="ai", video_fps=fps,
                 video_effects=json.dumps(effects, ensure_ascii=False),
+                **extra,
             )
             session.add(p)
             session.commit()
@@ -415,6 +424,7 @@ def _run_batch(batch_key: str, resume: bool = False) -> None:
 
         name = f"#{pid}"
         suno_idea = ""
+        proj_suno: dict = {}
         with Session(engine) as session:
             run = session.exec(
                 select(BatchRun).where(BatchRun.batch_key == batch_key)).first()
@@ -422,6 +432,8 @@ def _run_batch(batch_key: str, resume: bool = False) -> None:
             if proj is not None and not getattr(proj, "deleted_at", None):
                 name = proj.name
                 suno_idea = proj.suno_idea or ""
+                from backend import project_settings
+                proj_suno = project_settings.suno_overrides(proj, for_batch=True)
                 # Chốt lại cấu hình an toàn cho từng project (phòng khi bị đổi).
                 proj.music_source = "suno"
                 proj.auto_video = not audio_only
@@ -457,6 +469,7 @@ def _run_batch(batch_key: str, resume: bool = False) -> None:
             return
 
         ov = dict(overrides)
+        ov.update(proj_suno)          # thông số Suno chọn lúc tạo lô/project
         ov["suno_idea"] = suno_idea
 
         # ── Chạy + TỰ THỬ LẠI sản phẩm i (resume, không tạo batch Suno mới) ──

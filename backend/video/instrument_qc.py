@@ -84,8 +84,46 @@ def lead_families(instrument: str) -> tuple[str, ...]:
     return LEAD_FAMILIES.get(spec["key"], ()) if spec else ()
 
 
+CHECKPOINT_URL = ("https://zenodo.org/record/3987831/files/"
+                  "Cnn14_mAP%3D0.431.pth?download=1")
+LABELS_URL = ("http://storage.googleapis.com/us_audioset/youtube_corpus/v1/csv/"
+              "class_labels_indices.csv")
+_CKPT_MIN_BYTES = 3e8
+
+
+def _download(url: str, dest: Path, min_bytes: float = 1) -> None:
+    """Tải file bằng requests (thư viện panns_inference gọi `wget` — không có sẵn
+    trên Windows/macOS). Ghi ra .part rồi đổi tên để không để lại file dở."""
+    import requests
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    with requests.get(url, stream=True, timeout=60) as r:
+        r.raise_for_status()
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_content(1 << 20):
+                f.write(chunk)
+    if tmp.stat().st_size < min_bytes:
+        tmp.unlink(missing_ok=True)
+        raise OSError(f"tải {url} không đủ dung lượng")
+    tmp.replace(dest)
+
+
+def ensure_weights() -> None:
+    """Tự tải nhãn AudioSet + trọng số Cnn14 (~330 MB) vào ~/panns_data nếu thiếu."""
+    try:
+        if not LABELS_CSV.exists() or LABELS_CSV.stat().st_size < 1000:
+            _download(LABELS_URL, LABELS_CSV, 1000)
+        if not CHECKPOINT.exists() or CHECKPOINT.stat().st_size < _CKPT_MIN_BYTES:
+            print("[instrument_qc] Đang tải trọng số PANNs (~330 MB, 1 lần)…",
+                  file=sys.stderr)
+            _download(CHECKPOINT_URL, CHECKPOINT, _CKPT_MIN_BYTES)
+    except Exception as e:  # noqa: BLE001 — báo lỗi rõ ở _model()
+        print(f"[instrument_qc] Không tự tải được trọng số PANNs: {e}", file=sys.stderr)
+
+
 @lru_cache(maxsize=1)
 def _label_index() -> dict[str, int]:
+    ensure_weights()
     with open(LABELS_CSV, encoding="utf-8") as f:
         rows = list(csv.reader(f))[1:]
     return {r[2]: int(r[0]) for r in rows}
@@ -93,7 +131,8 @@ def _label_index() -> dict[str, int]:
 
 @lru_cache(maxsize=1)
 def _model():
-    if not CHECKPOINT.exists() or CHECKPOINT.stat().st_size < 3e8:
+    ensure_weights()
+    if not CHECKPOINT.exists() or CHECKPOINT.stat().st_size < _CKPT_MIN_BYTES:
         raise FileNotFoundError(
             f"Thiếu trọng số PANNs ({CHECKPOINT}). Tải Cnn14_mAP=0.431.pth từ "
             "https://zenodo.org/record/3987831 vào thư mục đó.")

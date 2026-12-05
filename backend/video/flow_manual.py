@@ -242,7 +242,7 @@ def manual_clips(project_id: int, progress_cb: Callable[[str, float], None],
     img_paths = [str(img_dir / f"{i}.png") for i in need_imgs]
 
     try:
-        with BrowserSession(site="flow") as sess:
+        with BrowserSession(site="flow", hide=False) as sess:   # bạn tự tạo clip → luôn hiện
             page = sess.new_page()
             _open_project(page, sels, params, img_paths, p)
             for n, it in enumerate(todo):

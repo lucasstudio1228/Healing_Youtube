@@ -32,6 +32,7 @@ import json
 import random
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -51,6 +52,9 @@ _HOOK_FONTS = [
     "C:/Windows/Fonts/arialbd.ttf",
     "C:/Windows/Fonts/ariblk.ttf",
 ]
+if sys.platform != "win32":                      # macOS: font tương đương (font_paths.py)
+    from .font_paths import resolve_all as _rfa
+    _HOOK_FONTS = _rfa(_HOOK_FONTS)
 
 
 def _log_fn(log):

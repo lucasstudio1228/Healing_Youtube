@@ -272,13 +272,8 @@ class _ChatGPT:
         """Kéo cửa sổ lên + kêu bíp để người dùng tự xử lý. KHÔNG bấm gì trên trang."""
         self._log(msg)
         try:
-            from .window_focus import raise_page_window
-            raise_page_window(self.page)
-        except Exception:
-            pass
-        try:
-            import winsound
-            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            from .browser_windows import attention
+            attention(self.page, msg, "ChatGPT")      # popup + bíp; ẩn thì giữ ẩn
         except Exception:
             pass
 

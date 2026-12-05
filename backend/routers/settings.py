@@ -342,6 +342,26 @@ def pick_folder_dialog(title: str, initial: str = "", timeout: int = 900) -> str
     import os
     import subprocess
     init = initial if initial and Path(initial).is_dir() else ""
+    if sys.platform == "darwin":
+        # macOS: hộp thoại Finder gốc (python của Homebrew thường thiếu tkinter).
+        # Tiêu đề/thư mục truyền qua argv — không ghép chuỗi vào AppleScript.
+        script = ["on run argv",
+                  "set p to item 1 of argv",
+                  "if (item 2 of argv) is not \"\" then",
+                  "set f to choose folder with prompt p default location "
+                  "(POSIX file (item 2 of argv))",
+                  "else",
+                  "set f to choose folder with prompt p",
+                  "end if",
+                  "return POSIX path of f",
+                  "end run"]
+        cmd = ["osascript"] + [x for line in script for x in ("-e", line)] + [title, init]
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None
+        out = r.stdout.decode("utf-8", "replace").strip() if r.returncode == 0 else ""
+        return str(Path(out)) if out else None
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     try:
         r = subprocess.run([sys.executable, "-c", _PICK_FOLDER_SCRIPT, title, init],

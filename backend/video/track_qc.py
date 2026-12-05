@@ -182,8 +182,12 @@ def judge(m: dict, ctx: dict) -> list[dict]:
     return out
 
 
-def _status(issues: list[dict], manual: bool) -> str:
-    if manual or any(i["level"] == "error" for i in issues):
+def _status(issues: list[dict], manual: bool, accepted: bool = False) -> str:
+    if manual:
+        return "error"
+    if accepted:            # người dùng đã nghe và DUYỆT: bỏ qua lỗi máy đo
+        return "ok"
+    if any(i["level"] == "error" for i in issues):
         return "error"
     if issues:
         return "warning"
@@ -206,10 +210,11 @@ def load_report(project_id: int, project_name: Optional[str]) -> dict:
             data.setdefault("tracks", {})
             data.setdefault("manual_flags", [])
             data.setdefault("replaced", [])
+            data.setdefault("accepted", [])
             return data
     except Exception:
         pass
-    return {"tracks": {}, "manual_flags": [], "replaced": []}
+    return {"tracks": {}, "manual_flags": [], "replaced": [], "accepted": []}
 
 
 def save_report(project_id: int, project_name: Optional[str], data: dict) -> None:
@@ -264,6 +269,7 @@ def review_tracks(project_id: int, project_name: Optional[str],
     with _lock:
         data = load_report(project_id, project_name)   # đọc lại: có thể vừa đổi cờ tay
         manual = {int(x) for x in data.get("manual_flags", [])}
+        accepted = {int(x) for x in data.get("accepted", [])}
         for tid, e in measured.items():
             if e.get("metrics"):
                 e["issues"] = judge(e["metrics"], ctx)
@@ -271,7 +277,8 @@ def review_tracks(project_id: int, project_name: Optional[str],
                 e["issues"] = [{"code": "unreadable", "level": "error",
                                 "message": e.get("error") or "Không đọc được file."}]
             e["manual_flag"] = int(tid) in manual
-            e["status"] = _status(e["issues"], e["manual_flag"])
+            e["accepted"] = int(tid) in accepted and bool(e.get("metrics"))
+            e["status"] = _status(e["issues"], e["manual_flag"], e["accepted"])
         data["tracks"] = measured
         data["context"] = {k: (round(v, 3) if isinstance(v, float) else v)
                            for k, v in ctx.items()}
@@ -279,6 +286,7 @@ def review_tracks(project_id: int, project_name: Optional[str],
         if mix_id is not None:
             data["mix_id"] = mix_id
         data["manual_flags"] = sorted(m for m in manual if str(m) in measured)
+        data["accepted"] = sorted(a for a in accepted if str(a) in measured)
         save_report(project_id, project_name, data)
     return data
 
@@ -291,12 +299,39 @@ def set_manual_flag(project_id: int, project_name: Optional[str],
         flags = {int(x) for x in data.get("manual_flags", [])}
         (flags.add if flagged else flags.discard)(int(track_id))
         data["manual_flags"] = sorted(flags)
-        e = data["tracks"].get(str(track_id))
-        if e is not None:
-            e["manual_flag"] = flagged
-            e["status"] = _status(e.get("issues") or [], flagged)
+        acc = {int(x) for x in data.get("accepted", [])}
+        if flagged:
+            acc.discard(int(track_id))         # đánh dấu lỗi ⇒ bỏ «đã duyệt»
+        data["accepted"] = sorted(acc)
+        _refresh_status(data, track_id)
         save_report(project_id, project_name, data)
     return data
+
+
+def set_accepted(project_id: int, project_name: Optional[str],
+                 track_id: int, accepted: bool) -> dict:
+    """Người dùng nghe lại thấy ỔN → duyệt bài dù máy đo báo lỗi (vd tiếng sax
+    nhiều hơi thổi bị đo là «rè/xì»). Bài đã duyệt không bị tự tạo lại."""
+    with _lock:
+        data = load_report(project_id, project_name)
+        acc = {int(x) for x in data.get("accepted", [])}
+        (acc.add if accepted else acc.discard)(int(track_id))
+        data["accepted"] = sorted(acc)
+        if accepted:
+            data["manual_flags"] = [x for x in data.get("manual_flags", [])
+                                    if int(x) != int(track_id)]
+        _refresh_status(data, track_id)
+        save_report(project_id, project_name, data)
+    return data
+
+
+def _refresh_status(data: dict, track_id: int) -> None:
+    e = data["tracks"].get(str(track_id))
+    if e is None:
+        return
+    e["manual_flag"] = int(track_id) in {int(x) for x in data.get("manual_flags", [])}
+    e["accepted"] = int(track_id) in {int(x) for x in data.get("accepted", [])}
+    e["status"] = _status(e.get("issues") or [], e["manual_flag"], e["accepted"])
 
 
 def record_replacement(project_id: int, project_name: Optional[str],
@@ -308,6 +343,8 @@ def record_replacement(project_id: int, project_name: Optional[str],
         data["tracks"].pop(str(old_track_id), None)
         data["manual_flags"] = [x for x in data.get("manual_flags", [])
                                 if int(x) != int(old_track_id)]
+        data["accepted"] = [x for x in data.get("accepted", [])
+                            if int(x) != int(old_track_id)]
         data["needs_remix"] = True
         save_report(project_id, project_name, data)
 

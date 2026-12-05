@@ -763,10 +763,14 @@ def open_final(project_id: int, db: Session = Depends(get_session)):
     """Mở final.mp4 bằng trình phát mặc định của máy (tool chạy local)."""
     import os
     final = _final_or_404(db, project_id)
-    if not hasattr(os, "startfile"):
-        raise HTTPException(501, "Chỉ hỗ trợ mở bằng trình phát máy trên Windows.")
     try:
-        os.startfile(str(final))
+        if hasattr(os, "startfile"):
+            os.startfile(str(final))
+        else:                                    # macOS: open, Linux: xdg-open
+            from backend import platform_utils as pu
+            if not pu.can_open_files():
+                raise HTTPException(501, "Máy này không hỗ trợ mở bằng trình phát.")
+            pu.open_with_default_app(final)
     except OSError as e:
         raise HTTPException(500, f"Không mở được video: {e}")
     return {"status": "opened", "project_id": project_id}

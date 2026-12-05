@@ -9,7 +9,9 @@ Trạng thái ES_CONTINUOUS gắn theo THREAD gọi, nên PHẢI dùng trong đ�
 worker chạy job (mỗi job_manager có 1 worker thread cố định — hợp lệ).
 
 LƯU Ý: chỉ chặn khoá/ngủ do TIMEOUT rảnh rỗi. KHÔNG chặn được người dùng bấm
-Win+L thủ công hay chính sách nhóm (group policy) ép khoá. Hệ khác Windows: no-op.
+Win+L thủ công hay chính sách nhóm (group policy) ép khoá.
+macOS: chạy `caffeinate -dims -w <pid>` trong lúc job chạy (tự thoát theo tool).
+Hệ khác: no-op.
 """
 from __future__ import annotations
 import sys
@@ -32,12 +34,29 @@ def _set_state(flags: int) -> bool:
         return False
 
 
+def _mac_caffeinate():
+    """macOS: giữ máy + màn hình thức tới khi tiến trình caffeinate bị tắt."""
+    if sys.platform != "darwin":
+        return None
+    import os
+    import shutil
+    import subprocess
+    exe = shutil.which("caffeinate") or "/usr/bin/caffeinate"
+    try:
+        return subprocess.Popen([exe, "-dims", "-w", str(os.getpid())],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
 @contextmanager
 def keep_awake(log=None):
     """Trong khối `with`: máy KHÔNG tự ngủ / tắt màn hình / khoá vì rảnh.
     Rời khối → trả trạng thái bình thường (cho phép ngủ lại). Best-effort:
     lỗi/không phải Windows thì im lặng chạy tiếp, không làm hỏng job."""
     ok = _set_state(_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED | _ES_DISPLAY_REQUIRED)
+    caf = _mac_caffeinate()
+    ok = ok or caf is not None
     if ok and log:
         try:
             log("🔓 Giữ máy thức (chống tắt màn hình/khoá) trong lúc chạy")
@@ -48,3 +67,8 @@ def keep_awake(log=None):
     finally:
         # Xoá yêu cầu (chỉ cần ES_CONTINUOUS đơn lẻ) → cho phép ngủ/khoá lại.
         _set_state(_ES_CONTINUOUS)
+        if caf is not None:
+            try:
+                caf.terminate()
+            except Exception:
+                pass

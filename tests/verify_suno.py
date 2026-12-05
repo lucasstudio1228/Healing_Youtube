@@ -252,28 +252,29 @@ def test_download_browser_reopen():
            "minimum_duration_seconds": 120}
     tmp = Path(tempfile.mkdtemp(prefix="suno_dl_"))
     try:
-        def _setup():
-            eng = create_engine(f"sqlite:///{tmp / 'db.sqlite'}")
-            SQLModel.metadata.drop_all(eng)
+        def _setup(case):
+            folder = tmp / case
+            folder.mkdir()
+            eng = create_engine(f"sqlite:///{folder / 'db.sqlite'}")
             SQLModel.metadata.create_all(eng)
             s = Session(eng)
             b = SunoBatch(project_id=1, idempotency_key="t", phase="GENERATING",
-                          target_tracks=2, staging_dir=str(tmp))
+                          target_tracks=2, staging_dir=str(folder))
             s.add(b); s.commit(); s.refresh(b)
             for i, sid in enumerate(["11111111-0000-0000-0000-000000000001",
                                      "22222222-0000-0000-0000-000000000002"]):
                 s.add(SunoCandidate(batch_id=b.id, project_id=1, song_id=sid,
                                     request_id=f"req{i}", selected=True))
             s.commit()
-            return s, b
+            return s, b, folder, eng
 
         # 1) Sập 1 lần → mở lại 1 lần → cả 2 bài hợp lệ, không bài nào 'failed'.
-        s, b = _setup()
-        dead = _FakeDlDriver(tmp, crash=1)
-        fresh = _FakeDlDriver(tmp)
+        s, b, folder, eng = _setup("recover")
+        dead = _FakeDlDriver(folder, crash=1)
+        fresh = _FakeDlDriver(folder)
         reopened = []
         suno_service._download_and_validate(
-            s, b, cfg, dead, 2, tmp, lambda *a: None, lambda m: None,
+            s, b, cfg, dead, 2, folder, lambda *a: None, lambda m: None,
             reopen=lambda: (reopened.append(1), fresh)[1])
         cands = s.exec(suno_service.select(SunoCandidate)).all()
         results.append(("Sập 1 lần → mở lại đúng 1 lần", len(reopened) == 1,
@@ -284,14 +285,15 @@ def test_download_browser_reopen():
         results.append(("Không bài nào bị đánh 'failed' vì trình duyệt sập",
                         not any(c.download_status == "failed" for c in cands)))
         s.close()
+        eng.dispose()
 
         # 2) Sập liên tục → dừng bằng SunoError sau max_browser_reopens, không đốt bài.
-        s, b = _setup()
-        always = _FakeDlDriver(tmp, crash=99)
+        s, b, folder, eng = _setup("always-crash")
+        always = _FakeDlDriver(folder, crash=99)
         stopped = False
         try:
             suno_service._download_and_validate(
-                s, b, cfg, always, 2, tmp, lambda *a: None, lambda m: None,
+                s, b, cfg, always, 2, folder, lambda *a: None, lambda m: None,
                 reopen=lambda: always)
         except SunoError:
             stopped = True
@@ -302,6 +304,7 @@ def test_download_browser_reopen():
         results.append(("  số lần thử = 1 + max_browser_reopens", always.calls == 3,
                         str(always.calls)))
         s.close()
+        eng.dispose()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return _print("SUNO_DOWNLOAD (mở lại trình duyệt khi sập)", results)

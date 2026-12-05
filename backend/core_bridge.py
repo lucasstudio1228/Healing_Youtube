@@ -4,6 +4,7 @@ Tất cả gọi mixer đi qua đây để cô lập việc quản lý import pa
 KHÔNG sửa core modules — chỉ wrap chúng.
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -31,7 +32,7 @@ MIN_SAMPLE_RATE = 44100
 def scan_folder(folder_path: str, recursive: bool = False) -> tuple[list[Track], list[str]]:
     """
     Scan 1 folder → (tracks hợp lệ, danh sách filename lỗi).
-    Không dùng load_library trực tiếp vì nó raise khi < 15 track;
+    Không dùng load_library trực tiếp vì nó raise khi thiếu track (MIN_TRACKS);
     ở tầng scan ta muốn lấy tất cả những gì đọc được rồi để router quyết định.
     """
     folder = Path(folder_path)
@@ -66,7 +67,7 @@ def _probe_single(file_path: str) -> Track | None:
 
 def _load_ignore_minimum(paths: list[str]) -> list[Track]:
     """
-    load_library raise ValueError khi < 15 track. Ở tầng scan/probe ta chỉ cần
+    load_library raise ValueError khi < MIN_TRACKS track. Ở tầng scan/probe ta chỉ cần
     metadata nên tạm nâng ngưỡng lên 0 quanh lời gọi (không sửa file core).
     """
     import audio_loader
@@ -330,6 +331,44 @@ def _write_loudness_info(files: dict, loudness: dict) -> None:
         pass
 
 
+_PROMPT_NO = re.compile(r"(?:req|fix)\d+:p(\d+)|req(\d+)")
+
+
+def sibling_groups(db_path: str, paths: list[str]) -> dict[str, str]:
+    """{path: nhóm} cho các bài Suno «anh em» — 2 bài của cùng 1 lượt Create
+    (hoặc bài Create lại/sửa bằng CÙNG prompt) na ná giai điệu → Mix không xếp
+    cạnh nhau. Khoá = batch + số prompt (req7, req16:p7, fix2:p7 → «b:p7»).
+    Chỉ trả nhóm ≥ 2 bài có mặt trong mix; lỗi DB → {} (mix như cũ)."""
+    import sqlite3
+
+    def norm(x: str) -> str:
+        return os.path.normcase(os.path.normpath(os.path.abspath(x)))
+
+    wanted = {norm(x): x for x in paths}
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT t.filepath, c.batch_id, c.request_id FROM track t "
+                "JOIN sunocandidate c ON c.track_id = t.id").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    out: dict[str, str] = {}
+    for filepath, batch_id, request_id in rows:
+        orig = wanted.get(norm(filepath or ""))
+        if orig is None:
+            continue
+        m = _PROMPT_NO.fullmatch(request_id or "")
+        no = (m.group(1) or m.group(2)) if m else (request_id or "")
+        out[orig] = f"{batch_id}:p{no}"
+    sizes: dict[str, int] = {}
+    for g in out.values():
+        sizes[g] = sizes.get(g, 0) + 1
+    return {k: g for k, g in out.items() if sizes[g] >= 2}
+
+
 def run_mix_job(
     mix_id: int,
     progress_cb,           # callback(step, step_name, percent, message="")
@@ -376,7 +415,9 @@ def run_mix_job(
     progress_cb(3, "Generating playlist", 52.0)
     target_seconds = duration_minutes * 60
     playlist = generate_playlist(tracks, target_seconds, crossfade_seconds,
-                                 effective=effective)
+                                 effective=effective,
+                                 groups=sibling_groups(db_path,
+                                                       [t.path for t in tracks]))
 
     # Step 4/6 – Name tracks
     progress_cb(4, "Naming tracks", 55.0)

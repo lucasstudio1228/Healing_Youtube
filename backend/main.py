@@ -22,6 +22,7 @@ from backend.routers.track_qc import router as track_qc_router  # noqa: E402
 from backend.routers.tasks import router as tasks_router        # noqa: E402
 from backend.routers.storage import router as storage_router    # noqa: E402
 from backend.routers.app_update import router as app_update_router  # noqa: E402
+from backend.routers.browsers import router as browsers_router  # noqa: E402
 from backend.stem_job_manager import stem_job_manager           # noqa: E402
 from backend.video.job_manager import video_job_manager         # noqa: E402
 
@@ -104,6 +105,7 @@ app.include_router(track_qc_router)  # rà soát track lẻ + tạo lại Suno +
 app.include_router(tasks_router)     # thanh tác vụ toàn cục (chỉ đọc)
 app.include_router(storage_router)   # dung lượng + dọn dữ liệu thừa
 app.include_router(app_update_router)  # cập nhật phần mềm từ GitHub
+app.include_router(browsers_router)  # hiện/ẩn cửa sổ trình duyệt + popup cần xử lý
 
 
 @app.get("/api/health")

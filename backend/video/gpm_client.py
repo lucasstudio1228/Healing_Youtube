@@ -60,10 +60,28 @@ def _ps(script: str, timeout: float = 30.0) -> str:
     return r.stdout or ""
 
 
+def _posix_profile_pids(profile_id: str) -> list[int]:
+    """macOS/Linux: PID trình duyệt có UUID profile trong --user-data-dir."""
+    try:
+        r = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True,
+                           text=True, timeout=15)
+    except Exception:
+        return []
+    pids = []
+    for line in (r.stdout or "").splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        if (pid.isdigit() and "--user-data-dir" in cmd and profile_id in cmd
+                and "--type=" not in cmd):           # chỉ tiến trình chính
+            pids.append(int(pid))
+    return pids
+
+
 def find_profile_browser_pids(profile_id: str) -> list[int]:
     """PID các chrome.exe đang chạy với thư mục dữ liệu của profile này."""
-    if sys.platform != "win32" or not _PROFILE_ID_RE.match(profile_id or ""):
+    if not _PROFILE_ID_RE.match(profile_id or ""):
         return []
+    if sys.platform != "win32":
+        return _posix_profile_pids(profile_id)
     try:
         out = _ps("Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" | "
                   f"Where-Object {{ $_.CommandLine -like '*{profile_id}*' }} | "
@@ -78,6 +96,16 @@ def kill_profile_browsers(profile_id: str) -> int:
     pids = find_profile_browser_pids(profile_id)
     if not pids:
         return 0
+    if sys.platform != "win32":
+        import signal
+        n = 0
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                n += 1
+            except OSError:
+                pass
+        return n
     try:
         _ps("Stop-Process -Force -ErrorAction SilentlyContinue -Id "
             + ",".join(str(p) for p in pids))

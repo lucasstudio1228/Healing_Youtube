@@ -9,6 +9,10 @@ Vì sao k = n//2 (15 bài → T+7): mô phỏng 400 lần, gap TRUNG BÌNH luôn
 kể k; k chỉ nâng gap TỐI THIỂU (= k+1) nhưng k càng lớn thứ tự các vòng càng
 giống nhau (k = n-1 ⇒ lặp y hệt, mất shuffle). n//2: gap tối thiểu 8 bài mà
 vòng sau chỉ giống vòng trước ~13% (Kendall τ).
+
+groups (2026-11-30): {path: khoá nhóm} — các bài CÙNG nhóm (2 bài của 1 lượt
+Create Suno, na ná giai điệu) KHÔNG được đứng cạnh nhau, kể cả chỗ nối 2 vòng.
+Mỗi vòng thử xếp lại tối đa ROUND_RETRIES lần, giữ cách xếp ít vi phạm nhất.
 """
 import random
 from typing import Optional
@@ -17,6 +21,7 @@ from audio_loader import Track
 
 MIN_WINDOW_SIZE = 5
 MIN_EFFECTIVE_SECONDS = 1.0
+ROUND_RETRIES = 200
 
 
 def effective_duration(track: Track, crossfade_sec: float) -> float:
@@ -31,6 +36,7 @@ def generate_playlist(
     effective: Optional[dict[str, float]] = None,
     window: Optional[int] = None,
     rng: Optional[random.Random] = None,
+    groups: Optional[dict[str, str]] = None,
 ) -> list[Track]:
     """
     Xếp playlist đủ target_seconds theo shuffle-vòng + T+`window`
@@ -61,6 +67,9 @@ def generate_playlist(
     last_pos: dict[str, int] = {}
     accumulated = 0.0
 
+    if groups:
+        return _generate_grouped(tracks, target_seconds, eff, win, rng, groups)
+
     while accumulated < target_seconds:
         pool = list(tracks)
         rng.shuffle(pool)
@@ -77,5 +86,63 @@ def generate_playlist(
             playlist.append(chosen)
             last_pos[chosen.path] = pos
             accumulated += eff(chosen)
+
+    return playlist
+
+
+def _generate_grouped(tracks, target_seconds, eff, win, rng, groups) -> list[Track]:
+    """Như vòng thường + luật «bài cùng nhóm không đứng cạnh nhau»."""
+    def key(t: Track):
+        g = groups.get(t.path)
+        return g if g is not None else ("__solo__", t.path)
+
+    playlist: list[Track] = []
+    last_pos: dict[str, int] = {}
+    accumulated = 0.0
+
+    def build_round(base_pos: dict[str, int], start: int, acc: float, prev):
+        pool = list(tracks)
+        rng.shuffle(pool)
+        out: list[Track] = []
+        pos_map = dict(base_pos)
+        bad = 0
+        while pool and acc < target_seconds:
+            pos = start + len(out)
+            last_key = key(out[-1]) if out else prev
+
+            def gap_ok(t):
+                return pos - pos_map.get(t.path, -10**9) > win
+
+            def sib_ok(t):
+                return last_key is None or key(t) != last_key
+
+            idx = next((i for i, t in enumerate(pool) if gap_ok(t) and sib_ok(t)), None)
+            if idx is None:
+                ok = [i for i, t in enumerate(pool) if sib_ok(t)]
+                if ok:
+                    idx = min(ok, key=lambda i: pos_map.get(pool[i].path, -10**9))
+                else:
+                    bad += 1
+                    idx = next((i for i, t in enumerate(pool) if gap_ok(t)), None)
+                    if idx is None:
+                        idx = min(range(len(pool)),
+                                  key=lambda i: pos_map.get(pool[i].path, -10**9))
+            chosen = pool.pop(idx)
+            out.append(chosen)
+            pos_map[chosen.path] = pos
+            acc += eff(chosen)
+        return out, pos_map, acc, bad
+
+    while accumulated < target_seconds:
+        prev = key(playlist[-1]) if playlist else None
+        best = None
+        for _ in range(ROUND_RETRIES):
+            got = build_round(last_pos, len(playlist), accumulated, prev)
+            if best is None or got[3] < best[3]:
+                best = got
+            if best[3] == 0:
+                break
+        out, last_pos, accumulated, _bad = best
+        playlist.extend(out)
 
     return playlist

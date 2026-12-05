@@ -53,8 +53,8 @@ class Project(SQLModel, table=True):
     # Nguồn hình video final (2026-11-29): "ai" (10 clip AI — MẶC ĐỊNH) | "own"
     # (chỉ video tự quay, media/<project>/own_clips/) | "mixed" (AI + tự quay).
     video_source: str = "ai"
-    # FPS video final (60 | 120 — slow motion 0.7x nội suy RIFE).
-    video_fps: int = 120
+    # Độ mượt video final (-1 = không can thiệp | 0 = tự động | 60 | 120).
+    video_fps: int = -1
     # Hiệu ứng video final (JSON, xem video/config.normalize_video_effects).
     video_effects: str = ""
 
@@ -81,6 +81,13 @@ class Project(SQLModel, table=True):
     # bấm Start Mix tay LẪN chuỗi tự động Suno→Mix→Video dùng đúng 1 con số.
     mix_duration_minutes: float = 120.0
     mix_crossfade_seconds: float = 5.0
+    # 2026-11-30: chọn ngay khi tạo project — sample rate mix (0 = Auto gốc cao
+    # nhất), bit depth (24 | 32 float) và thông số Suno (JSON: preferred_model,
+    # target_tracks, thời lượng min/max/tối thiểu, allow_model_fallback,
+    # auto_continue_workflow). Rỗng = mặc định SunoConfig như cũ.
+    mix_sample_rate: int = 0
+    mix_bit_depth: int = 32
+    suno_settings: str = ""
     # Thùng rác: xoá project = chuyển dữ liệu vào Trash/ + đặt deleted_at; sau
     # 7 ngày mới xoá vĩnh viễn (backend/project_trash.py). NULL = đang dùng.
     deleted_at: Optional[datetime] = None

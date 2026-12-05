@@ -70,6 +70,17 @@ class SunoQueueTest(unittest.TestCase):
                 suno_router._guard_busy(_Db(), pid, allow_queue=allow)
             self.assertIn("Proj 8", cm.exception.detail)
 
+    def test_own_running_suno_job_says_already_running(self):
+        """#87 2026-12-04: bấm «▶ Start» rồi FULL AUTO → 409 phải nói rõ Suno của
+        CHÍNH project đang chạy (không phải «Worker đang bận» chung chung)."""
+        self.jm.submit(8, "suno", self._blocker)
+        self.assertTrue(self._wait(lambda: self.jm.get(8).status == "running"))
+        with self.assertRaises(HTTPException) as cm:
+            suno_router._guard_busy(_Db(), 8, allow_queue=True)
+        self.assertEqual(cm.exception.status_code, 409)
+        self.assertIn("ĐANG CHẠY rồi", cm.exception.detail)
+        self.assertNotIn("Worker đang bận", cm.exception.detail)
+
     def test_cancel_queued_job_never_runs(self):
         self.jm.submit(8, "upload", self._blocker)
         self.assertTrue(self._wait(lambda: self.jm.get(8).status == "running"))

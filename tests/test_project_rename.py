@@ -140,7 +140,7 @@ class ProjectRenameTests(unittest.TestCase):
 
     def test_folder_locked_gives_clear_error(self):
         with patch("backend.project_rename.os.rename",
-                   side_effect=PermissionError("in use")):
+                   side_effect=PermissionError("in use")),                 patch("backend.project_rename.RENAME_RETRY_DELAYS", (0,)):
             with self.assertRaises(RenameError) as cm:
                 self._rename("New Title")
         self.assertIn("đang", str(cm.exception))

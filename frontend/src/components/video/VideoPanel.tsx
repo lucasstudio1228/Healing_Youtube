@@ -123,7 +123,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
   const busy = job?.status === "running" || job?.status === "pending";
   // Ưu tiên project (được làm mới ngay sau PATCH); /video/status chỉ dự phòng.
   const vSource: VideoSource = (project?.video_source as VideoSource) ?? st.video_source ?? "ai";
-  const vFps: VideoFps = (project?.video_fps as VideoFps) ?? st.video_fps ?? 120;
+  const vFps: VideoFps = (project?.video_fps as VideoFps) ?? st.video_fps ?? -1;
   const vEffects: VideoEffects = {
     ...DEFAULT_VIDEO_EFFECTS,
     ...(st.video_effects ?? {}),
@@ -414,7 +414,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
               `${p.image_count} ảnh (bìa + ${p.cast_mode === "scenery" ? "bảng bối cảnh + bảng ánh sáng" : "2 bảng nhân vật"}) → ${p.total_clips} clip`,
               `Shuffle T+${p.t_window}`,
               `Fade ${p.blend_seconds}s · slow ${p.slow_speed}x`,
-              `${vSource === "ai" ? "🤖 Clip AI" : vSource === "own" ? "🎥 Video tự quay" : "🔀 AI + tự quay"} · ${vFps}fps`,
+              `${vSource === "ai" ? "🤖 Clip AI" : vSource === "own" ? "🎥 Video tự quay" : "🔀 AI + tự quay"} · ${vFps > 0 ? `${vFps}fps` : vFps === 0 ? "fps tự động" : "giữ video gốc"}`,
             ].map((t) => (
               <span key={t} className="rounded-full border border-white/10 bg-background px-2.5 py-1 text-gray-300">
                 {t}

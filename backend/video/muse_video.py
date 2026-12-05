@@ -463,6 +463,7 @@ class _GPMSession:
         self.client = None
         self._cdp = None
         self.page = None
+        self.window_id = None
 
     def __enter__(self):
         from .gpm_client import GPMClient
@@ -494,6 +495,8 @@ class _GPMSession:
                 self.page = ctx.new_page()
                 self.page.goto(MUSE_URL, wait_until="domcontentloaded", timeout=90_000)
             self.page.bring_to_front()
+            from . import browser_windows
+            self.window_id = browser_windows.track(self.page, "Muse.ai")
         except BaseException:
             # CDP đã nối mà mở tab Muse lỗi (cửa sổ GPM bị đóng, trang tải >90s…):
             # __exit__ KHÔNG chạy khi __enter__ raise → phải tự dừng Playwright +
@@ -505,6 +508,10 @@ class _GPMSession:
 
     def __exit__(self, *exc):
         cdp, self._cdp = self._cdp, None
+        if self.window_id:
+            from . import browser_windows
+            browser_windows.forget(self.window_id)
+            self.window_id = None
         try:
             if cdp is not None:
                 cdp.__exit__(None, None, None)

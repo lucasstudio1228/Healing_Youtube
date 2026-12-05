@@ -4,6 +4,7 @@ Rà soát từng track lẻ sau khi mix + "Tạo lại Suno" cho bài lỗi + v�
   GET  /api/projects/{pid}/qc                    báo cáo + dòng thời gian mix + job
   POST /api/projects/{pid}/qc/analyze            đo lại (cache theo file)
   POST /api/projects/{pid}/qc/tracks/{tid}/flag  người dùng tự đánh dấu lỗi
+  POST /api/projects/{pid}/qc/tracks/{tid}/accept  người dùng duyệt bài (bỏ qua lỗi máy đo)
   GET  /api/projects/{pid}/qc/tracks/{tid}/audio nghe thử bài lẻ
   POST /api/projects/{pid}/qc/regenerate         job "suno-fix" (TỐN credit nếu Create)
   POST /api/projects/{pid}/qc/patch-mix          render lại mix theo thứ tự cũ
@@ -81,6 +82,7 @@ def get_qc(project_id: int, db: Session = Depends(get_session)):
             "status": e.get("status", "unknown"),
             "issues": e.get("issues", []),
             "manual_flag": bool(e.get("manual_flag")),
+            "accepted": bool(e.get("accepted")),
             "is_suno": t.id in suno,
             "request_id": suno[t.id].request_id if t.id in suno else None,
             "free_spares": spares.get(t.id, 0),
@@ -129,6 +131,22 @@ def flag(project_id: int, track_id: int, body: FlagBody,
     if t is None or t.project_id != project_id:
         raise HTTPException(404, "Track không thuộc project")
     track_qc.set_manual_flag(project_id, p.name, track_id, body.flagged)
+    return {"ok": True}
+
+
+class AcceptBody(BaseModel):
+    accepted: bool = True
+
+
+@router.post("/tracks/{track_id}/accept")
+def accept(project_id: int, track_id: int, body: AcceptBody,
+           db: Session = Depends(get_session)):
+    """Người dùng nghe thấy ổn → duyệt bài, bỏ qua lỗi máy đo (không tạo lại)."""
+    p = _project(db, project_id)
+    t = db.get(Track, track_id)
+    if t is None or t.project_id != project_id:
+        raise HTTPException(404, "Track không thuộc project")
+    track_qc.set_accepted(project_id, p.name, track_id, body.accepted)
     return {"ok": True}
 
 

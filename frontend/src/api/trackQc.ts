@@ -42,6 +42,10 @@ export const useFlagTrack = (pid: number) =>
   useQcPost<{ track_id: number; flagged: boolean }>(
     pid, (b) => `tracks/${b.track_id}/flag`);
 
+export const useAcceptTrack = (pid: number) =>
+  useQcPost<{ track_id: number; accepted: boolean }>(
+    pid, (b) => `tracks/${b.track_id}/accept`);
+
 export const useRegenerateTracks = (pid: number) =>
   useQcPost<{ track_ids: number[]; max_creates_per_track: number }>(pid, 'regenerate');
 

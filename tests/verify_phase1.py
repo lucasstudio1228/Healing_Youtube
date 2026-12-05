@@ -20,16 +20,17 @@ def run():
               and all(t.duration_seconds > 0 for t in tracks))
         results.append(("Load 16 valid WAV files", ok))
 
-    # Test 2: Reject < 15 files
+    # Test 2: Ít bài vẫn nhận (bỏ luật bắt buộc 15 bài 2026-12-02); rỗng → lỗi
     with tempfile.TemporaryDirectory() as tmpdir:
-        paths = create_test_library(10, tmpdir)
+        paths = create_test_library(3, tmpdir)
+        results.append(("Accept 3 files", len(load_library(paths)) == 3))
         try:
-            load_library(paths)
-            results.append(("Reject < 15 files", False))
+            load_library([])
+            results.append(("Reject 0 files", False))
         except ValueError:
-            results.append(("Reject < 15 files", True))
+            results.append(("Reject 0 files", True))
 
-    # Test 3: Skip corrupt file, still load nếu đủ 15
+    # Test 3: Skip corrupt file, vẫn load phần còn lại
     with tempfile.TemporaryDirectory() as tmpdir:
         paths = create_test_library(16, tmpdir)
         Path(paths[0]).write_bytes(b"CORRUPTED_DATA")

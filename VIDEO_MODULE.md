@@ -1,5 +1,7 @@
 # Module Video (Audio ↔ Video)
 
+> ⚠️ Ghi chú kỹ thuật đời đầu (Gemini + Flow, 15 clip). Mặc định hiện tại là **Muse.ai** và số clip/ảnh khác — xem [docs/USER-GUIDE.md](docs/USER-GUIDE.md) để biết cách dùng mới.
+
 Tự động: **tạo 15 ảnh liên kết (Gemini) → tạo 15 clip 8s 1:1
 (Flow/Veo 3.1 Fast, Ingredients) →
 shuffle T+5 theo duration audio → ghép + gắn nhạc → MP4**.

@@ -4,7 +4,7 @@ video/qc_autofix.py — TỰ tạo lại Suno khi rà soát track lẻ phát hi�
 Sau mỗi bản mix ĐẦY ĐỦ (bản «Vá mix» không đi qua đây → không lặp vô hạn):
   1. Rà soát track (track_qc, ~0.6 s/bài) — chạy nền, TRƯỚC khi dựng video.
   2. Có bài Suno ở trạng thái lỗi + công tắc «tự tạo lại» của project bật →
-     job "suno-fix" (bài dự phòng cùng prompt 0 credit trước, rồi Create tối đa
+     job "suno-fix" (bài có sẵn từ prompt KHÁC 0 credit trước, rồi Create bằng prompt MỚI tối đa
      AUTO_MAX_CREATES_PER_TRACK lượt/bài; thiếu credit → dừng, không mua thêm).
   3. Thay được ≥1 bài → «Vá mix» (giữ nguyên thứ tự) → xong mới dựng video từ
      bản mix đã vá (chuỗi auto). Video đã có sẵn → mix_patch tự thay nhạc final.mp4.

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import NumberInput, { MinutesInput, fmtMinutes } from "../common/NumberInput";
 import {
   useSunoConfig, useSunoStatus, useSunoDryRun, useSunoStart,
   useSunoResume, useSunoPause, useSunoCancel, useSunoGenerateStyles,
@@ -7,6 +8,9 @@ import {
 } from "../../api/suno";
 import { useProject, useUpdateProject } from "../../api/projects";
 import type { SunoPhase, SunoStartBody, SunoSelectorCheck } from "../../types";
+import ArrangementBpmFields, {
+  type ArrangementValue,
+} from "../projects/ArrangementBpmFields";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -185,7 +189,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
   const [inited, setInited] = useState(false);
 
   useEffect(() => {
-    if (cfg && !inited) {
+    if (cfg && project && !inited) {
       const d = cfg.defaults;
       setPreset(d.preset);
       setModel(d.preferred_model);
@@ -198,6 +202,19 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
       setMaxCredits(d.max_generation_credits);
       setMaxDownloads(d.max_new_song_downloads);
       setAutoContinue(d.auto_continue_workflow);
+      // Thông số chọn lúc tạo project (2026-11-30) đè lên mặc định.
+      const ps = project.suno_settings ?? {};
+      if (ps.preferred_model) setModel(ps.preferred_model);
+      if (ps.allow_model_fallback != null) setAllowFallback(ps.allow_model_fallback);
+      if (ps.target_tracks) {
+        setTarget(ps.target_tracks);
+        setMaxCreate(Math.ceil(ps.target_tracks / 2));
+        setMaxDownloads(ps.target_tracks);
+      }
+      if (ps.preferred_duration_seconds_min) setDurMin(ps.preferred_duration_seconds_min);
+      if (ps.preferred_duration_seconds_max) setDurMax(ps.preferred_duration_seconds_max);
+      if (ps.minimum_duration_seconds) setDurMinimum(ps.minimum_duration_seconds);
+      if (ps.auto_continue_workflow != null) setAutoContinue(ps.auto_continue_workflow);
       // Nạp sẵn Styles/Exclusions từ preset mặc định (người dùng có thể sửa / để AI viết).
       const dp = cfg.presets.find((p) => p.key === d.preset);
       if (dp) {
@@ -206,7 +223,57 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
       }
       setInited(true);
     }
-  }, [cfg, inited]);
+  }, [cfg, project, inited]);
+
+  // Sửa thông số ở đây → lưu lại theo project (chuỗi tự động/lô dùng cùng số).
+  useEffect(() => {
+    if (!inited || !project) return;
+    const next = {
+      preferred_model: model.trim() || "v6",
+      target_tracks: target,
+      preferred_duration_seconds_min: durMin,
+      preferred_duration_seconds_max: durMax,
+      minimum_duration_seconds: durMinimum,
+      allow_model_fallback: allowFallback,
+      auto_continue_workflow: autoContinue,
+    };
+    const cur = project.suno_settings ?? {};
+    const same = (Object.keys(next) as (keyof typeof next)[])
+      .every((k) => cur[k] === next[k]);
+    if (same) return;
+    // GỘP vào thông số cũ — giữ phối khí / BPM / nhạc cụ xoay vòng chọn lúc tạo.
+    const t = setTimeout(
+      () => updateProject.mutate({ suno_settings: { ...cur, ...next } }), 1000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inited, model, target, durMin, durMax, durMinimum, allowFallback, autoContinue]);
+
+  // Phối khí + BPM của project (chọn lúc tạo, sửa được ở đây) — áp dụng cho lượt
+  // Suno KẾ TIẾP (plan prompt của lượt đang chạy đã đóng băng).
+  const [arr, setArr] = useState<ArrangementValue | null>(null);
+  useEffect(() => {
+    if (!project || arr) return;
+    const ps = project.suno_settings ?? {};
+    setArr({
+      arrangement: ps.arrangement ?? "single",
+      rotateInstruments: ps.rotate_instruments ?? [],
+      rotateCustom: (ps.rotate_instruments ?? []).length > 0,
+      bpm: ps.bpm ?? 0,
+    });
+  }, [project, arr]);
+  useEffect(() => {
+    if (!arr || !project) return;
+    const cur = project.suno_settings ?? {};
+    const rot = arr.arrangement === "rotate" ? arr.rotateInstruments : [];
+    if ((cur.arrangement ?? "single") === arr.arrangement && (cur.bpm ?? 0) === arr.bpm &&
+        (cur.rotate_instruments ?? []).join("|") === rot.join("|")) return;
+    const t = setTimeout(() => updateProject.mutate({
+      suno_settings: { ...cur, arrangement: arr.arrangement, rotate_instruments: rot,
+                       bpm: arr.bpm },
+    }), 800);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arr]);
 
   // Nạp ý tưởng đã lưu của project vào textbox (nhớ giữa các phiên).
   useEffect(() => {
@@ -327,20 +394,43 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
   }
 
   const numField = (
-    label: string, value: number, set: (n: number) => void, hint?: string,
+    label: string, value: number, set: (n: number) => void, hint?: string, max = 100,
   ) => (
     <label className="block">
       <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
         {label}
       </span>
-      <input
-        type="number"
+      <NumberInput
         value={value}
+        min={1}
+        max={max}
+        fallback={Math.min(value, max) || 1}
         disabled={busy}
-        onChange={(e) => set(Number(e.target.value))}
+        onChange={set}
         className="w-full rounded-lg border border-white/10 bg-background px-3 py-2 text-sm text-gray-200 focus:border-accent focus:outline-none disabled:opacity-50"
       />
       {hint && <span className="mt-0.5 block text-[10px] text-gray-600">{hint}</span>}
+    </label>
+  );
+
+  // Thời lượng bài: lưu GIÂY nhưng nhập PHÚT (2026-12-02).
+  const minField = (
+    label: string, seconds: number, set: (n: number) => void, dflt: number, hint: string,
+  ) => (
+    <label className="block">
+      <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
+        {label}
+      </span>
+      <MinutesInput
+        seconds={seconds}
+        minSeconds={30}
+        maxSeconds={1200}
+        fallbackSeconds={dflt}
+        disabled={busy}
+        onChange={set}
+        className="w-full rounded-lg border border-white/10 bg-background px-3 py-2 text-sm text-gray-200 focus:border-accent focus:outline-none disabled:opacity-50"
+      />
+      <span className="mt-0.5 block text-[10px] text-gray-600">= {fmtMinutes(seconds)} · {hint}</span>
     </label>
   );
 
@@ -626,10 +716,10 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
                 className="w-full rounded-lg border border-white/10 bg-background px-3 py-2 text-sm text-gray-200 focus:border-accent focus:outline-none disabled:opacity-50"
               />
             </label>
-            {numField("Số track mục tiêu", target, setTarget)}
-            {numField("Thời lượng min (s)", durMin, setDurMin, "ưu tiên (mềm)")}
-            {numField("Thời lượng max (s)", durMax, setDurMax, "ưu tiên (mềm)")}
-            {numField("Tối thiểu (s)", durMinimum, setDurMinimum, "loại bài ngắn hơn")}
+            {numField("Số track mục tiêu", target, setTarget, undefined, 60)}
+            {minField("Thời lượng min (phút)", durMin, setDurMin, 180, "ưu tiên (mềm)")}
+            {minField("Thời lượng max (phút)", durMax, setDurMax, 300, "ưu tiên (mềm)")}
+            {minField("Tối thiểu (phút)", durMinimum, setDurMinimum, 120, "loại bài ngắn hơn")}
           </div>
           <div className="mt-3 space-y-2">
             <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
@@ -645,15 +735,30 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
             <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
               <input type="checkbox" className="h-4 w-4 accent-accent" checked={autoContinue}
                      disabled={busy} onChange={(e) => setAutoContinue(e.target.checked)} />
-              Tự chạy tiếp sau khi import đủ 15 WAV: Mix 15 track → render Video
+              Tự chạy tiếp sau khi import đủ {target} WAV: Mix {target} track → render Video
             </label>
           </div>
         </Section>
 
+        {arr && project && (
+          <div className={busy ? "pointer-events-none opacity-50" : ""}>
+            <ArrangementBpmFields
+              value={arr}
+              onChange={(patch) => setArr((v) => (v ? { ...v, ...patch } : v))}
+              instrument={project.instrument ?? ""}
+              musicStyle={project.music_style ?? ""}
+              creates={Math.ceil(target / 2)}
+            />
+            <p className="mt-1 text-[10px] text-gray-600">
+              Áp dụng từ lượt Suno kế tiếp (lượt đang chạy giữ prompt đã chốt). Nên bấm lại «AI viết prompt» để xem trước.
+            </p>
+          </div>
+        )}
+
         <Section title="Ngân sách (chốt an toàn — xác nhận trước khi chạy live)">
           <div className="grid grid-cols-3 gap-3">
             {numField("Max lượt Create", maxCreate, setMaxCreate)}
-            {numField("Max credit tạo", maxCredits, setMaxCredits, "tham khảo · 20/lượt Create")}
+            {numField("Max credit tạo", maxCredits, setMaxCredits, "tham khảo · 20/lượt Create", 5000)}
             {numField("Max lượt tải", maxDownloads, setMaxDownloads)}
           </div>
           <p className="mt-2 text-[11px] text-gray-600">
@@ -686,7 +791,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
 
             <button
               className={`${ghost} w-full`}
-              disabled={busy || dryRun.isPending}
+              disabled={busy || dryRun.isPending || genStyles.isPending}
               onClick={() => dryRun.mutate(buildBody())}
             >
               🧪 Dry-run (điền form + đọc credits — KHÔNG tạo/tải, không tốn credit)
@@ -694,7 +799,8 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
 
             <button
               className={`${primary} w-full`}
-              disabled={busy || start.isPending}
+              disabled={busy || start.isPending || genStyles.isPending}
+              title={genStyles.isPending ? "AI đang viết prompt cho FULL AUTO — Suno sẽ tự chạy, không cần bấm" : undefined}
               onClick={() => {
                 if (
                   confirm(
@@ -706,7 +812,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
                 }
               }}
             >
-              ▶ Start Suno Project (LIVE — tạo & tải 15 WAV)
+              ▶ Start Suno Project (LIVE — tạo & tải {target} WAV)
             </button>
             {actionError && (
               <p className="rounded bg-red-950/30 p-2 text-xs text-red-300 break-words">

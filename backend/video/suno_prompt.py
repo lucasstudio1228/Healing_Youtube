@@ -213,7 +213,7 @@ def _parse_context(idea: str) -> dict:
     return {"music_idea": idea or ""}
 
 
-def compose_form_styles(data: dict, spec: Optional[dict], genre: dict
+def compose_form_styles(data: dict, spec: Optional[dict], genre: dict, bpm_fixed: int = 0
                         ) -> tuple[str, str, list[str]]:
     """Ghép các trường AI trả về theo SUNO_STYLE_FORM + kiểm tra thông số.
 
@@ -253,6 +253,8 @@ def compose_form_styles(data: dict, spec: Optional[dict], genre: dict
     lo, hi = genre["bpm"]
     m = re.search(r"\d{2,3}", str(data.get("bpm", "")))
     bpm = max(lo, min(hi, int(m.group(0)))) if m else (lo + hi) // 2
+    if bpm_fixed:
+        bpm = int(bpm_fixed)        # người dùng chọn BPM → ghi đúng số đó
     # Key.
     if not _KEY_FIELD_RE.match(f["key"]):
         problems.append(f"'key' must look like 'D major' / 'A minor' / 'E minor "
@@ -285,6 +287,264 @@ def compose_form_styles(data: dict, spec: Optional[dict], genre: dict
                         f"fields so it fits in {BASE_STYLES_MAX_CHARS}")
     styles, exclusions = _ensure_instrumental(styles, ", ".join(build_exclusions(spec, genre)))
     return styles, exclusions, problems
+
+
+# ── Bản prompt «ít cao tần» cho lượt tạo lại bài bị rè/xì ───────────────────
+# LIVE 2026-12-03 (#86): prompt sax «warm breathy» + «faint night crickets» +
+# «Silky upper mids» cho 9/10 bài cao tần 5–10 % (bài khác ~1.4 %) → Create lại
+# ĐÚNG prompt đó chỉ tốn credit. Bản này bỏ hơi thổi/âm nền cao tần, Mix ấm dịu.
+_AIRY_RE = re.compile(r"\b(breathy|breathiness|airy|shimmer(?:ing|y)?|sparkl(?:e|ing|y)|"
+                      r"sizzl(?:e|ing)|crisp|glassy)\b[\s,-]*", re.I)
+_HF_AMBIENCE_RE = re.compile(
+    r"\b(crickets?|cicadas?|insects?|rain\w*|drizzle|stream|creek|brook|river|"
+    r"waterfall|water|waves?|surf|wind|breeze|rustl\w*|leaves|birdsong|birds?|"
+    r"chirp\w*|crackl\w*|fire|vinyl|tape)\b", re.I)
+DEHISS_MIX = ("Mix: warm and mellow, dark rounded top end with gently rolled-off "
+              "highs, clean noise-free studio recording, soft natural reverb.")
+DEHISS_EXCLUSIONS = ("hiss", "white noise", "static", "crackle", "breath noise",
+                     "crickets", "rain", "water sounds")
+
+
+def dehiss_variant(styles: str, exclusions: str) -> tuple[str, str]:
+    """(styles, exclusions) cho lượt Create thay bài bị «Rè/xì»: bỏ breathy/airy,
+    bỏ âm nền thiên nhiên nhiều cao tần, thay dòng Mix, Exclude thêm hiss/noise.
+    Giữ nguyên nhạc cụ chính, giai điệu, hoà âm, tempo, cấu trúc."""
+    s = re.sub(r"\b(?:silky|bright|brilliant|open|present)\s+(?:upper[- ]mids|highs|"
+               r"top end|treble|high end)\b", "warm mids", styles or "", flags=re.I)
+    s = _AIRY_RE.sub("", s)
+    s = re.sub(r"\(\s*,\s*", "(", s)
+    # «Background, very quiet: X.» → bỏ hẳn nếu X toàn âm thanh cao tần.
+    def _bg(m: re.Match) -> str:
+        parts = [p.strip() for p in re.split(r",", m.group(1)) if p.strip()]
+        keep = [p for p in parts if not _HF_AMBIENCE_RE.search(p)]
+        return f"Background, very quiet: {', '.join(keep)}. " if keep else ""
+    s = re.sub(r"Background, very quiet:\s*([^.]*)\.\s*", _bg, s)
+    # Đuôi biến thể «; X far in the background;» của plan.
+    s = re.sub(r";\s*([^;.]*?)\s+far in the background",
+               lambda m: "" if _HF_AMBIENCE_RE.search(m.group(1)) else m.group(0), s)
+    if re.search(r"\bMix:[^.]*\.", s):
+        s = re.sub(r"\bMix:[^.]*\.", DEHISS_MIX, s, count=1)
+    else:
+        s = s.rstrip() + " " + DEHISS_MIX
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    have = [t.strip() for t in (exclusions or "").split(",") if t.strip()]
+    low = {t.lower() for t in have}
+    extra = [t for t in DEHISS_EXCLUSIONS if t not in low]
+    return s[:STYLES_MAX_CHARS], ", ".join(have + extra)
+
+
+def _prompt_key(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+
+
+def _key_of(text: str) -> str:
+    m = _KEY_RE.search(text or "")
+    return f"{m.group(1)}{m.group(2)}".casefold().replace(" ", "") if m else ""
+
+
+def _bpm_of(text: str) -> int:
+    m = _BPM_RE.search(text or "")
+    return int(m.group(1)) if m else 0
+
+
+def fresh_track_prompt(cfg: dict, slot_idx: int, avoid) -> Optional[dict]:
+    """Prompt MỚI (chưa từng dùng) để Create bài thay cho bài bị loại ở lượt
+    `slot_idx` — người dùng (2026-12-03): bài đánh đỏ thì LOẠI, tạo bài KHÁC chứ
+    không Create y nguyên prompt cũ.
+
+    Dựng lại plan từ Styles gốc của project với cùng phối khí/BPM rồi lấy biến thể
+    NẰM NGOÀI plan đã dùng (giọng, BPM, motif, diễn tiến, màu nền khác); phối khí
+    «mỗi bài 1 nhạc cụ» giữ đúng nhạc cụ chủ đạo của lượt đó. Không dựng được (plan
+    cũ/thiếu Styles gốc) → tự biến tấu prompt của lượt đó (dời giọng + BPM + cấu
+    trúc). Trả {"styles", "exclusions", "variant"} hoặc None."""
+    plan = cfg.get("prompt_plan") or []
+    if not 0 <= slot_idx < len(plan):
+        return None
+    slot = plan[slot_idx]
+    want = slot.get("instrument")
+    seen = {_prompt_key(x) for x in avoid}
+    seen |= {_prompt_key(it.get("styles")) for it in plan}
+    base, excl = cfg.get("styles"), cfg.get("exclusions")
+    if base and excl and not cfg.get("prompt_plan_v1"):
+        ctx = cfg.get("creative_context") or {}
+        try:
+            big = build_suno_prompt_plan(
+                base, excl, 125, music_style=ctx.get("purpose", "") or "",
+                instrument=ctx.get("instrument", "") or "",
+                arrangement=cfg.get("arrangement") or "single",
+                rotation=cfg.get("rotate_instruments"), bpm=int(cfg.get("bpm") or 0))
+        except (ValueError, TypeError):
+            big = []
+        # Khác bài bị loại (và các lần thử trước) càng rõ càng tốt: ưu tiên GIỌNG
+        # khác, rồi BPM lệch ≥3; hoà thì lấy biến thể sớm nhất.
+        prior = [slot.get("styles") or ""] + [x for x in avoid if x]
+        keys = [_key_of(x) for x in prior]
+        bpms = [_bpm_of(x) for x in prior]
+        best = None
+        for idx in range(len(plan), len(big)):
+            it = big[idx]
+            if (want or "") != (it.get("instrument") or ""):
+                continue
+            if _prompt_key(it["styles"]) in seen:
+                continue
+            k, bp = _key_of(it["styles"]), _bpm_of(it["styles"])
+            score = (sum(1 for x in keys if k and x == k),
+                     sum(1 for x in bpms if bp and x and abs(x - bp) < 3))
+            if best is None or score < best[0]:
+                best = (score, idx, it)
+            if score == (0, 0):
+                break
+        if best is not None:
+            _, idx, it = best
+            st = it["styles"]
+            if _key_of(st) in keys:
+                # Plan xoay nhạc cụ chỉ ra vài giọng cho mỗi lượt → dời sang giọng
+                # chưa dùng (giữ BPM, dời cả vòng hợp âm).
+                bp = _bpm_of(st)
+                for t in range(1, 8):
+                    st2, _ = _vary_tempo_key(st, t, (bp, bp) if bp else
+                                             (SLEEP_BPM_MIN, SLEEP_BPM_MAX), (0,))
+                    if (_key_of(st2) and _key_of(st2) not in keys
+                            and _prompt_key(st2) not in seen):
+                        st = st2
+                        break
+            return {"styles": st, "exclusions": it["exclusions"],
+                    "variant": idx + 1}
+    # Dự phòng: biến tấu ngay prompt của lượt đó (giữ dải BPM quanh BPM gốc).
+    src = slot.get("styles") or ""
+    m = _BPM_RE.search(src)
+    b0 = int(m.group(1)) if m else 0
+    rng = (max(30, b0 - 6), b0 + 6) if b0 else (SLEEP_BPM_MIN, SLEEP_BPM_MAX)
+    for k in range(1, 60):
+        idx = slot_idx + 3 * k
+        st, _ = _vary_tempo_key(src, idx, rng)
+        extra = f" Structure: {_TRACK_ARCS[k % len(_TRACK_ARCS)]}."
+        if len(st) + len(extra) <= STYLES_MAX_CHARS:
+            st = st.rstrip() + extra
+        if _prompt_key(st) in seen:
+            continue
+        return {"styles": st, "exclusions": slot.get("exclusions") or excl or "",
+                "variant": 1000 + k}
+    return None
+
+
+MAX_EXTRA_EXCLUSIONS = 8
+
+
+def merge_user_exclusions(exclusions: str, extra, spec: Optional[dict]) -> str:
+    """Thêm các tag Exclude suy từ ý tưởng «Exclude Styles» của người dùng vào bộ
+    chuẩn: tag ngắn (≤ 40 ký tự), bỏ trùng, tối đa MAX_EXTRA_EXCLUSIONS, KHÔNG BAO
+    GIỜ loại chính nhạc cụ chủ đạo."""
+    if isinstance(extra, str):
+        extra = re.split(r"\s*[,;\n]\s*", extra)
+    if not isinstance(extra, (list, tuple)):
+        return exclusions
+    have = {t.strip().lower() for t in (exclusions or "").split(",") if t.strip()}
+    added: list[str] = []
+    for t in extra:
+        t = normalize_exclude_tag(str(t or ""))
+        low = t.lower()
+        if not t or len(t) > 40 or low in have:
+            continue
+        if (spec and music_spec.instrument_terms(spec) and music_spec.mentions_instrument(t, spec)
+                and not music_spec.competing_instruments(t, spec)):
+            continue                     # không bao giờ loại chính nhạc cụ chủ đạo
+        have.add(low)
+        added.append(t)
+        if len(added) >= MAX_EXTRA_EXCLUSIONS:
+            break
+    if not added:
+        return exclusions
+    return _clean(", ".join([e for e in [exclusions, *added] if e]))
+
+
+# «beatless / drumless / bassless» trong ô Exclude nghĩa là «không muốn beat/trống/
+# bass» — đưa nguyên chữ vào Exclude của Suno lại thành loại bỏ sự «không có beat»
+# (ngược ý). Đổi về tên âm thanh cần loại.
+_LESS_ROOTS = {"beat": "beat", "drum": "drums", "bass": "bass", "percussion": "percussion",
+               "vocal": "vocals", "rhythm": "rhythm", "word": "vocals", "voice": "vocals"}
+_LESS_RE = re.compile(r"\b(" + "|".join(_LESS_ROOTS) + r")s?(?:less|[- ]free)\b", re.I)
+_NEG_PREFIX_RE = re.compile(r"^(?:no|without|avoid|exclude|non)(?:\s+|-)", re.I)
+
+
+def normalize_exclude_tag(tag: str) -> str:
+    """Một tag Exclude → tên âm thanh cần loại: 'drumless' → 'drums', 'no heavy
+    reverb' → 'heavy reverb', 'beat-free' → 'beat'."""
+    t = _clean(tag).strip(" .;:-\"'")
+    t = _NEG_PREFIX_RE.sub("", t).strip(" .;:-\"'")
+    return _LESS_RE.sub(lambda m: _LESS_ROOTS[m.group(1).lower()], t)
+
+
+MAX_STYLE_TAGS = 5
+_VOCAL_WORDS_RE = re.compile(r"\b(?:vocal\w*|sing\w*|voice\w*|choir|lyric\w*|hum(?:ming)?|"
+                             r"chant\w*|rap\w*)\b", re.I)
+_RHYTHM_RE = re.compile(r"\b(?:drum\w*|percussion|kick|snare|hi-?hat|808|beat\w*|"
+                        r"boom-bap|breakbeat|groove beat)\b", re.I)
+
+
+def user_style_tags(fields: dict, style_hint: str, spec: Optional[dict], genre: dict,
+                    excluded: str = "") -> list[str]:
+    """Tag ý tưởng Style của người dùng để code CHÈN vào Styles: ưu tiên
+    'user_style_tags' AI trả (đã chuyển thể hợp luật), thiếu → cụm người dùng gõ
+    (đã dịch). Bỏ tag nhắc nhạc cụ giai điệu khác lead, giọng hát, trống ở thể loại
+    không nhịp, hoặc âm thanh nằm trong Exclude."""
+    raw = fields.get("user_style_tags") if isinstance(fields, dict) else None
+    if isinstance(raw, str):
+        raw = re.split(r"\s*[,;\n]\s*", raw)
+    if not isinstance(raw, (list, tuple)) or not any(str(x).strip() for x in raw):
+        raw = re.split(r"\s*[,;.\n]\s*", style_hint or "")
+    excl = [e.strip().lower() for e in (excluded or "").split(",") if len(e.strip()) >= 3]
+    out: list[str] = []
+    for t in raw:
+        t = _clean(str(t or "")).strip(" .;:-\"'")
+        if len(t) > 40:                         # câu dài → cắt ở ranh giới từ
+            t = t[:40].rsplit(" ", 1)[0].strip(" ,;:-")
+        low = t.lower()
+        if not t or any(low == o.lower() for o in out):
+            continue
+        if (music_spec.competing_instruments(t, spec) or _VOCAL_WORDS_RE.search(t)
+                or (genre.get("beatless") and _RHYTHM_RE.search(t))
+                or any(re.search(rf"\b{re.escape(e)}\b", low) for e in excl)):
+            continue
+        out.append(t)
+        if len(out) >= MAX_STYLE_TAGS:
+            break
+    return out
+
+
+def _apply_style_tags(data: dict, tags: list[str]) -> dict:
+    """Chèn tag ý tưởng Style vào trường 'mood' (câu «genre, mood.» đầu Styles) —
+    bỏ tag đã có sẵn ở bất kỳ trường nào. Trả bản sao, không sửa data gốc."""
+    if not tags:
+        return data
+    text = " ".join(_field(data, k) for k in _FORM_KEYS if k not in ("bpm", "progression"))
+    new = [t for t in tags if t.casefold() not in text.casefold()]
+    if not new:
+        return data
+    out = dict(data)
+    mood = _field(data, "mood")
+    out["mood"] = ", ".join([p for p in [mood, *new] if p])
+    return out
+
+
+def _drop_excluded_support(data: dict, excluded_tags: list[str]) -> dict:
+    """Bỏ khỏi 'support' các mục người dùng muốn loại (vd «walking upright bass»
+    khi Exclude có 'bass'), để Styles không tự mâu thuẫn với Exclude."""
+    tags = [t.lower() for t in excluded_tags if len(t) >= 3]
+    sup = _field(data, "support")
+    if not tags or not sup:
+        return data
+    rhythm = any(_RHYTHM_RE.search(t) for t in tags)
+    parts = [p for p in re.split(r"\s*[,;]\s*", sup) if p.strip()]
+    kept = [p for p in parts
+            if not any(re.search(rf"\b{re.escape(t)}\w*\b", p.lower()) for t in tags)
+            and not (rhythm and (_RHYTHM_RE.search(p) or re.search(r"\b(?:brush\w*|cymbal\w*|"
+                                                                    r"ride)\b", p, re.I)))]
+    if len(kept) == len(parts):
+        return data
+    out = dict(data)
+    out["support"] = ", ".join(kept)
+    return out
 
 
 def build_exclusions(spec: Optional[dict], genre: dict) -> list[str]:
@@ -332,6 +592,47 @@ def _ensure_instrumental(styles: str, exclusions: str) -> tuple[str, str]:
     if "no vocals" not in low and "instrumental" not in low:
         styles = (styles.rstrip(". ") + ". Instrumental only, no vocals.").strip()
     return styles, exclusions
+
+
+# Câu phụ có thể bỏ NGUYÊN CÂU (không cắt giữa chừng) khi Styles + biến thể vượt
+# 1000 ký tự — LIVE 2026-12-04 #87: dàn nhạc giao hưởng («Ensemble: …» dài hơn câu
+# Lead) + signature project + biến thể = 1013–1143 ký tự → job Suno chết ngay.
+# Thứ tự = ít quan trọng trước: nền rất nhỏ (dàn nhạc/lead đã đủ), signature
+# project (đã nằm trong biến thể), cấu trúc (biến thể có motif riêng).
+_OPTIONAL_SENTENCES = (
+    ("background", re.compile(r"\s*Background, very quiet:[^.]*\.")),
+    ("signature", re.compile(r"\s*Signature:[^.]*\.")),
+    ("structure", re.compile(r"\s*Structure:[^.]*\.")),
+)
+
+
+def _drop_sentences(styles: str, names: tuple) -> str:
+    for name, rx in _OPTIONAL_SENTENCES:
+        if name in names:
+            styles = rx.sub("", styles, count=1)
+    return _clean(styles)
+
+
+def _fit_plan_styles(styles: str, variation: str, compact: str, minimal: str
+                     ) -> tuple[str, str, tuple]:
+    """Ghép Styles + biến thể ≤ STYLES_MAX_CHARS: thử biến thể đầy đủ → gọn →
+    bỏ dần câu phụ (_OPTIONAL_SENTENCES) → biến thể tối thiểu (tempo/key + màu
+    đệm). Trả (styles, biến thể đã dùng, các câu đã bỏ). Hết cách → ValueError."""
+    names = [n for n, _ in _OPTIONAL_SENTENCES]
+    steps = [((), variation), ((), compact)]
+    steps += [(tuple(names[:k]), v) for k in range(1, len(names) + 1)
+              for v in (variation, compact)]
+    steps.append((tuple(names), minimal))
+    err: Optional[ValueError] = None
+    for dropped, var in steps:
+        base = _drop_sentences(styles, dropped) if dropped else styles
+        if dropped and base == _clean(styles):
+            continue        # không có câu nào để bỏ → bước này vô ích
+        try:
+            return compose_project_styles(base, var), var, dropped
+        except ValueError as e:
+            err = e
+    raise err if err else ValueError("Không ghép được Styles.")
 
 
 def compose_project_styles(styles: str, music_brief: str) -> str:
@@ -386,7 +687,8 @@ _NOTE_INDEX = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4,
 _BPM_RE = re.compile(r"(\d{2,3})\s*BPM", re.I)
 _KEY_RE = re.compile(r"\b([A-G][#b]?)(\s+(?:major|minor|dorian|mixolydian|"
                      r"aeolian|lydian|pentatonic)\b)", re.I)
-_PROG_RE = re.compile(r"((?:Chord progression|Harmony on the [^:.]+):\s*)([^.(]+)", re.I)
+_PROG_RE = re.compile(r"((?:Chord progression|Harmony (?:on|across) the [^:.]+):\s*)([^.(]+)",
+                      re.I)
 _CHORD_RE = re.compile(r"\b([A-G][#b]?)((?:maj|min|m|sus|add|dim|aug|\d)*)"
                        r"(?:/([A-G][#b]?))?(?![A-Za-z])")
 
@@ -405,19 +707,19 @@ def _transpose_progression(prog: str, semis: int, flats: bool) -> str:
 
 
 def _vary_tempo_key(styles: str, idx: int,
-                    bpm_range: tuple[int, int] = (SLEEP_BPM_MIN, SLEEP_BPM_MAX)
-                    ) -> tuple[str, str]:
+                    bpm_range: tuple[int, int] = (SLEEP_BPM_MIN, SLEEP_BPM_MAX),
+                    offsets: tuple[int, ...] = _TEMPO_OFFSETS) -> tuple[str, str]:
     """Đổi BPM (giữ trong dải ngủ) + dời giọng (kèm dời vòng hợp âm cho khớp)
     ngay trong Styles gốc — không nối thêm câu mâu thuẫn. Trả (styles, mô tả)."""
     notes = []
     m = _BPM_RE.search(styles)
     base_bpm = int(m.group(1)) if m else 60
     lo, hi = bpm_range
-    bpm = max(lo, min(hi, base_bpm + _TEMPO_OFFSETS[idx % len(_TEMPO_OFFSETS)]))
+    bpm = max(lo, min(hi, base_bpm + offsets[idx % len(offsets)]))
     if m:
         styles = _BPM_RE.sub(f"{bpm} BPM", styles)
     else:
-        notes.append(f"slow {bpm} BPM")
+        notes.append(f"{'slow ' if bpm < 80 else ''}{bpm} BPM")
     k = _KEY_RE.search(styles)
     base_i = _NOTE_INDEX.get(k.group(1)[:1].upper() + k.group(1)[1:]) if k else None
     minor = bool(k) and "minor" in k.group(2).lower()
@@ -434,14 +736,133 @@ def _vary_tempo_key(styles: str, idx: int,
     return styles, ", ".join(notes)
 
 
+# BPM do người dùng chọn: các bài chỉ lệch ±3 quanh số đó (không theo dải thể loại).
+_FIXED_BPM_OFFSETS = (0, -2, 2, -1, 1, -3, 3, 0, -2, 2, -1, 1, -3, 3, 0)
+_LEAD_SENT_RE = re.compile(r"Lead:\s*[^.]*\.")
+_CARRIES_RE = re.compile(r"The ([^.:]+?) alone carries the melody:")
+_HARMONY_ON_RE = re.compile(r"Harmony on the [^:.]+:\s*([^.(]+)")
+_HARMONY_ANY_RE = re.compile(r"(?:Chord progression|Harmony (?:on|across) the [^:.]+):\s*([^.(]+)")
+_HARMONY_DRONE_RE = re.compile(r"Harmony: a single faint low drone beneath the [^.]+")
+_MINOR_MODE_RE = re.compile(r"minor|aeolian|dorian|phrygian", re.I)
+_T_LEAD, _T_CARRY, _T_HARM = "@@1@@", "@@2@@", "@@3@@"
+
+
+def _fallback_progression(styles: str) -> str:
+    """Vòng hợp âm an toàn theo giọng trong Styles (I–vi–IV–V / i–VI–III–VII) —
+    dùng khi đổi sang lead chơi hợp âm mà Styles gốc chỉ có drone."""
+    k = _KEY_RE.search(styles)
+    tonic = (k.group(1)[:1].upper() + k.group(1)[1:]) if k else "C"
+    minor = bool(k) and bool(_MINOR_MODE_RE.search(k.group(2)))
+    flats = "b" in tonic[1:] or tonic in (_FLAT_MINOR if minor else _FLAT_MAJOR)
+    degrees = (((0, "m7"), (8, "maj7"), (3, "maj7"), (10, "")) if minor else
+               ((0, "maj7"), (9, "m7"), (5, "maj7"), (7, "")))
+    return " – ".join(_transpose_note(tonic, semis, flats) + q for semis, q in degrees)
+
+
+def _current_progression(styles: str) -> str:
+    m = _HARMONY_ANY_RE.search(styles)
+    return m.group(1).strip() if m else ""
+
+
+def _mark_lead_parts(styles: str) -> str:
+    """Thay câu Lead / «alone carries» / câu hoà âm bằng dấu giữ chỗ."""
+    s = _LEAD_SENT_RE.sub(_T_LEAD, styles, count=1)
+    if _T_LEAD not in s:
+        s = f"{_T_LEAD} {s}"
+    s = _CARRIES_RE.sub(_T_CARRY, s, count=1)
+    if _HARMONY_ANY_RE.search(s):
+        return _HARMONY_ANY_RE.sub(_T_HARM, s, count=1)
+    return _HARMONY_DRONE_RE.sub(_T_HARM, s, count=1)
+
+
+def _user_extra_exclusions(exclusions: str, old_spec: Optional[dict], genre: dict) -> list[str]:
+    """Mục Exclude người dùng tự thêm (không thuộc bộ chuẩn của lead cũ, không
+    phải tên nhạc cụ) — giữ lại khi đổi lead / chuyển sang dàn nhạc."""
+    std = {t.lower() for t in build_exclusions(old_spec, genre)}
+    std |= {t.lower() for t in _VOCAL_EXCLUSIONS}
+    return [t.strip() for t in (exclusions or "").split(",")
+            if t.strip() and t.strip().lower() not in std
+            and not music_spec._families_in(t)]
+
+
+def swap_lead(styles: str, exclusions: str, old_spec: Optional[dict], new_spec: dict,
+              genre: dict) -> tuple[str, str]:
+    """Đổi nhạc cụ chủ đạo trong Styles form v2 (chế độ «mỗi bài 1 nhạc cụ»): câu
+    Lead, câu «alone carries the melody», hoà âm (hợp âm ↔ drone theo khả năng
+    của lead mới) và mọi chỗ nhắc lead cũ; Exclude dựng lại cho lead mới."""
+    if old_spec and old_spec["label"].lower() == new_spec["label"].lower():
+        return styles, exclusions
+    short = music_spec.lead_short(new_spec)
+    prog = _current_progression(styles) or _fallback_progression(styles)
+    harmony = (music_spec.HARMONY_CHORDS.format(short=short, progression=prog)
+               if music_spec.plays_chords(new_spec) else
+               music_spec.HARMONY_DRONE.format(short=short))
+    s = _mark_lead_parts(styles)
+    terms = sorted({t for t in music_spec.instrument_terms(old_spec) if len(t) >= 3},
+                   key=len, reverse=True)
+    if terms:
+        pat = re.compile(r"\b(?:" + "|".join(r"\s+".join(map(re.escape, t.split()))
+                                             for t in terms) + r")\b", re.I)
+        s = pat.sub(short, s)
+    s = (s.replace(_T_LEAD, f"Lead: {new_spec['suno']}.")
+          .replace(_T_CARRY, f"The {short} alone carries the melody:")
+          .replace(_T_HARM, harmony))
+    terms_out = build_exclusions(new_spec, genre) + [
+        t for t in _user_extra_exclusions(exclusions, old_spec, genre)
+        if not music_spec.mentions_instrument(t, new_spec)]
+    return _ensure_instrumental(_clean(s), ", ".join(dict.fromkeys(terms_out)))
+
+
+def orchestralize(styles: str, exclusions: str, spec: Optional[dict], genre: dict
+                  ) -> tuple[str, str]:
+    """Styles form v2 → bản «dàn nhạc giao hưởng»: lead thành cả dàn nhạc (nhạc cụ
+    của project là giọng solo nổi bật), hoà âm chia cho dàn nhạc; Exclude bỏ bộ
+    chặn họ nhạc cụ (dàn nhạc CẦN dây/kèn/gỗ), chỉ giữ chống giọng + thể loại."""
+    if styles.lstrip().startswith("Ensemble:"):
+        return styles, exclusions
+    ens = music_spec.ORCHESTRA_ENSEMBLE
+    if spec:
+        ens += ", " + music_spec.ORCHESTRA_FEATURE.format(short=music_spec.lead_short(spec))
+    prog = _current_progression(styles) or _fallback_progression(styles)
+    s = (_mark_lead_parts(styles)
+         .replace(_T_LEAD, f"Ensemble: {ens}.")
+         .replace(_T_CARRY, "The orchestra carries the melody, passing it gently "
+                            "between sections:")
+         .replace(_T_HARM, f"Harmony across the orchestra: {prog}"))
+    terms = [*_VOCAL_EXCLUSIONS, *genre["exclude"], *music_spec.ORCHESTRA_EXCLUDE,
+             *_user_extra_exclusions(exclusions, spec, genre)]
+    return _ensure_instrumental(_clean(s), ", ".join(dict.fromkeys(terms)))
+
+
+_LIVELY_RE = re.compile(r"\b(?:energ\w*|upbeat|lively|cheerful|joyful|playful|vibrant|"
+                        r"uplifting|sunny|happy)\b", re.I)
+
+
+def _accents_not_excluded(accents, exclusions: str) -> tuple:
+    """Màu đệm không chứa âm thanh đang bị Exclude (vd «walking upright bass line»
+    khi Exclude có 'bass'; trống/chổi/cymbal khi Exclude có drums/beat)."""
+    excl = [e.strip().lower() for e in (exclusions or "").split(",") if len(e.strip()) >= 3]
+    rhythm = any(_RHYTHM_RE.search(e) for e in excl)
+    return tuple(a for a in accents
+                 if not any(re.search(rf"\b{re.escape(e)}\w*\b", a.lower()) for e in excl)
+                 and not (rhythm and (_RHYTHM_RE.search(a)
+                                      or re.search(r"\b(?:brush\w*|cymbal\w*)\b", a, re.I))))
+
+
 def build_suno_prompt_plan(styles: str, exclusions: str, count: int,
-                           music_style: str = "", instrument: str = "") -> list[dict]:
+                           music_style: str = "", instrument: str = "", *,
+                           arrangement: str = "single", rotation=None,
+                           bpm: int = 0) -> list[dict]:
     """Each Create has a reproducible musical variation, saved before the UI.
 
     Lead instrument và không khí giữ nguyên; MỖI bài đổi tốc độ (luôn trong dải
     chậm 48–72 BPM để ru ngủ), giọng (dời cả vòng hợp âm) và 1 màu đệm nhẹ, cộng
     motif/arc riêng → 15 bài không na ná nhau (trước đây chỉ khác 1 câu motif nên
     Suno đặt trùng tên, mix 120 phút đơn điệu).
+
+    Phối khí (2026-12-01): arrangement="rotate" → lượt Create thứ i dùng nhạc cụ
+    rotation[i % n] làm lead (swap_lead); "orchestral" → mỗi bài là 1 dàn nhạc
+    giao hưởng (orchestralize). bpm > 0 → đúng BPM người dùng chọn (các bài ±3).
     """
     if not 1 <= int(count) <= 125:
         raise ValueError("Số lượt Create trong prompt plan phải từ 1 đến 125.")
@@ -450,31 +871,62 @@ def build_suno_prompt_plan(styles: str, exclusions: str, count: int,
     # chậm, không nhịp). Không truyền thể loại → giữ dải ngủ 48–72 như cũ.
     genre = music_spec.find_genre(music_style) if music_style else None
     bpm_range = genre["bpm"] if genre else (SLEEP_BPM_MIN, SLEEP_BPM_MAX)
-    accents = tuple(genre["accents"]) if genre else _ACCENTS
+    offsets = _TEMPO_OFFSETS
+    bpm = int(bpm or 0)
+    if bpm:
+        bpm_range, offsets = (max(30, bpm - 3), bpm + 3), _FIXED_BPM_OFFSETS
+        styles = _BPM_RE.sub(f"{bpm} BPM", styles, count=1)
+    base_accents = tuple(genre["accents"]) if genre else _ACCENTS
     # Màu đệm không được mang nhạc cụ giai điệu khác lead (lofi: Rhodes = piano
     # điện → project guitar ra tiếng piano). Không truyền nhạc cụ → đọc "Lead:".
     spec = music_spec.find_instrument(instrument) if instrument else None
     if spec is None:
         m = re.search(r"Lead:\s*([^.]+)", styles)
         spec = music_spec.find_instrument(m.group(1)) if m else None
-    accents = tuple(music_spec.accents_for(accents, spec))
-    short = music_spec.lead_short(spec)
-    mood_tail = ("calm, unhurried, cozy" if genre and not genre["beatless"]
+    g = genre or music_spec.find_genre("")
+    # Biến thể theo phối khí: (styles, exclusions, spec lọc màu đệm, tên ngắn, nhãn).
+    variants: list[tuple] = []
+    if arrangement == "rotate":
+        for sp in music_spec.rotation_specs(rotation, instrument):
+            st, ex = swap_lead(styles, exclusions, spec, sp, g)
+            variants.append((st, ex, sp, music_spec.lead_short(sp), sp["label"]))
+    elif arrangement == "orchestral":
+        st, ex = orchestralize(styles, exclusions, spec, g)
+        variants.append((st, ex, None, "orchestra", "Symphony orchestra"))
+    if not variants:
+        arrangement = "single"
+        variants.append((styles, exclusions, spec, music_spec.lead_short(spec), ""))
+    # Styles đã mang không khí tươi vui / năng lượng (thường từ ý tưởng Style của
+    # người dùng) → không gắn đuôi «sleep-ready» ngược ý (2026-12-03).
+    lively = (bpm or sum(bpm_range) // 2) >= 95 or bool(_LIVELY_RE.search(styles))
+    mood_tail = ("gentle but lively, cozy" if lively else
+                 "calm, unhurried, cozy" if genre and not genre["beatless"]
                  else "calm, unhurried, sleep-ready")
     dynamics = ("very soft dynamics", "soft even dynamics", "soft gently receding dynamics",
                 "whisper-soft attack", "soft rounded articulation")
     plan = []
     for idx in range(int(count)):
-        varied, tempo_note = _vary_tempo_key(styles, idx, bpm_range)
+        v_styles, v_excl, v_spec, short, label = variants[idx % len(variants)]
+        accents = (_accents_not_excluded(music_spec.accents_for(base_accents, v_spec), v_excl)
+                   or _accents_not_excluded(_ACCENTS, v_excl) or _ACCENTS)
+        varied, tempo_note = _vary_tempo_key(v_styles, idx, bpm_range, offsets)
         accent = accents[idx % len(accents)]
+        tail = (f"{', ' + tempo_note if tempo_note else ''}; "
+                f"{accent} far in the background; {mood_tail}.")
         variation = (f"{_TRACK_MOTIFS[idx % 5].format(short=short)}; "
                      f"{_TRACK_ARCS[(idx // 5) % 5]}; "
-                     f"{dynamics[(idx // 25) % 5]}"
-                     f"{', ' + tempo_note if tempo_note else ''}; "
-                     f"{accent} far in the background; {mood_tail}.")
-        combined = compose_project_styles(varied, variation)
-        plan.append({"request": idx + 1, "styles": combined,
-                     "exclusions": exclusions, "variation": variation})
+                     f"{dynamics[(idx // 25) % 5]}{tail}")
+        compact = f"{_TRACK_MOTIFS[idx % 5].format(short=short)}{tail}"
+        combined, variation, dropped = _fit_plan_styles(varied, variation, compact,
+                                                        tail.lstrip(", ;"))
+        item = {"request": idx + 1, "styles": combined,
+                "exclusions": v_excl, "variation": variation}
+        if dropped:
+            item["shortened"] = list(dropped)
+        if arrangement != "single":
+            item["instrument"] = label
+            item["arrangement"] = arrangement
+        plan.append(item)
     return plan
 
 
@@ -544,11 +996,83 @@ def upgrade_v1_plan(plan: list[dict], instrument: str, music_style: str
         return None
 
 
+def _hint_block(style_hint: str, exclude_hint: str) -> str:
+    """Ý tưởng Style / Exclude Styles của người dùng — chỉ là gợi ý BỔ SUNG.
+    Trống cả hai → chuỗi rỗng (prompt y như trước)."""
+    # 2026-12-03: bản «optional inspiration… skip conflicts» khiến AI gần như bỏ
+    # qua ý người dùng (vd «năng lượng buổi sáng» ở thể loại thiền bị coi là mâu
+    # thuẫn) → giờ BẮT BUỘC nghe thấy được, AI vẫn thêm ý riêng; code còn chèn
+    # user_style_tags vào Styles (_apply_style_tags) để chắc chắn có mặt.
+    lines = []
+    if style_hint:
+        lines.append(
+            f"USER STYLE IDEAS (REQUIRED - the user's own ideas): {style_hint[:600]}\n"
+            "  Every one of these ideas MUST be clearly audible in the result: weave each "
+            "into the most fitting fields (mood, groove, melody, support, structure, mix), "
+            "reusing the user's own words where possible. Then ADD your own expert "
+            "production ideas on top: the user's ideas complement your analysis, they do "
+            "not replace it, and you are not limited to them. If an idea clashes with a "
+            "fixed rule (lead instrument, instrumental-only, fixed BPM, beatless genre), "
+            "keep the closest allowed version instead of dropping it (e.g. 'morning "
+            "energy' in a meditation genre -> 'bright, gently uplifting morning feel'). "
+            "Also add the key \"user_style_tags\": a JSON array of 2-5 short English style "
+            "tags (1-4 words each) that capture the user's ideas as you applied them; the "
+            "tool places them in the Styles text.")
+    if exclude_hint:
+        lines.append(
+            f"USER EXCLUDE IDEAS (sounds/elements the user does NOT want): {exclude_hint[:600]}\n"
+            "  Keep them out of every field, and add the key \"extra_exclusions\": a JSON "
+            f"array of 1-{MAX_EXTRA_EXCLUSIONS} short Suno exclude tags (1-4 English words "
+            "each) covering these ideas plus closely related sounds you judge should also "
+            "be excluded. Each tag NAMES the sound to remove (e.g. 'drums', 'bass', "
+            "'beat'), never 'drumless' / 'no drums'. Never exclude the fixed lead "
+            "instrument.")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def _user_exclude_tags(fields: dict, exclude_hint: str) -> list[str]:
+    """Tag Exclude của người dùng: AI suy ra ('extra_exclusions'), thiếu → chính
+    các cụm người dùng gõ; đã chuẩn hoá (drumless → drums)."""
+    if not exclude_hint:
+        return []
+    raw = fields.get("extra_exclusions") if isinstance(fields, dict) else None
+    if isinstance(raw, str):
+        raw = re.split(r"\s*[,;\n]\s*", raw)
+    if not isinstance(raw, (list, tuple)) or not any(str(x).strip() for x in raw):
+        raw = re.split(r"\s*[,;\n]\s*", exclude_hint)
+    return [t for t in (normalize_exclude_tag(str(x or "")) for x in raw) if t]
+
+
+def _compose_with_hints(got: dict, spec, genre: dict, bpm: int, style_hint: str,
+                        exclude_hint: str) -> tuple[str, str, list[str], list[str]]:
+    """compose_form_styles + ý tưởng người dùng: bỏ mục support bị Exclude, CHÈN
+    tag Style vào câu mood. Chèn làm Styles quá dài → bớt dần tag (không bắt AI
+    viết lại vì phần code thêm). Trả (styles, exclusions, problems, tag đã chèn)."""
+    excl_tags = _user_exclude_tags(got, exclude_hint)
+    form = _drop_excluded_support(got, excl_tags)
+    tags = (user_style_tags(got, style_hint, spec, genre, ", ".join(excl_tags))
+            if style_hint else [])
+    while True:
+        styles, exclusions, problems = compose_form_styles(
+            _apply_style_tags(form, tags), spec, genre, bpm)
+        too_long = any(p.startswith("assembled Styles is") for p in problems)
+        if not (tags and too_long):
+            break
+        tags = tags[:-1]
+    return styles, exclusions, problems, [t for t in tags if t.casefold() in styles.casefold()]
+
+
 def generate_suno_styles(idea: str, api_config, log=None,
-                         project_title: str = "", creative_brief: str = "") -> Optional[dict]:
+                         project_title: str = "", creative_brief: str = "", *,
+                         arrangement: str = "single", rotation=None,
+                         bpm: int = 0, style_hint: str = "",
+                         exclude_hint: str = "") -> Optional[dict]:
     """
     idea: JSON ngữ cảnh project (title, instrument, purpose=music_style,
           description, music_idea…) hoặc ý tưởng tự do (Việt/Anh).
+    style_hint / exclude_hint: ý tưởng «Style» / «Exclude Styles» người dùng gõ khi
+          tạo project (tuỳ chọn). Trống → AI tự đề xuất như cũ; có → là ý tưởng BỔ
+          SUNG, AI vẫn kết hợp với lựa chọn riêng (không chỉ dùng mỗi các ý đó).
     AI điền FORM CHUẨN (music_spec.SUNO_STYLE_FORM) theo nhạc cụ + thể loại +
     Name + Description; code ghép, kiểm tra thông số và cho viết lại tối đa 3 lần.
     Trả {"styles","exclusions","fields","genre","instrument"} hoặc None.
@@ -592,6 +1116,9 @@ def generate_suno_styles(idea: str, api_config, log=None,
     ctx = _parse_context(idea)
     spec = music_spec.resolve_instrument(str(ctx.get("instrument") or ""), api_real, _log)
     genre = music_spec.find_genre(str(ctx.get("purpose") or ctx.get("music_style") or ""))
+    bpm = int(bpm or 0)
+    rot_specs = (music_spec.rotation_specs(rotation, spec["label"] if spec else "")
+                 if arrangement == "rotate" else [])
     # Prompt Suno phải 100% tiếng Anh ⇒ dịch các trường người dùng trước.
     try:
         project_title = to_english(project_title or str(ctx.get("title") or ""), api_real, _log)
@@ -600,6 +1127,8 @@ def generate_suno_styles(idea: str, api_config, log=None,
         visual_idea = to_english(str(ctx.get("visual_idea") or ""), api_real, _log)
         prior = to_english(str(ctx.get("music_styles") or ""), api_real, _log)
         creative_brief = to_english(creative_brief or "", api_real, _log)
+        style_hint = to_english((style_hint or "").strip(), api_real, _log)
+        exclude_hint = to_english((exclude_hint or "").strip(), api_real, _log)
     except TranslationError as e:
         _log(f"{e} — không viết Styles.")
         return None
@@ -611,8 +1140,9 @@ def generate_suno_styles(idea: str, api_config, log=None,
         f"MUSIC IDEA: {music_idea or '(none)'}\n"
         f"VISUAL SCENE (context only): {visual_idea[:400] or '(none)'}\n"
         f"PREVIOUSLY APPROVED STYLES (keep its spirit if present): {prior or '(none)'}\n"
-        f"PROJECT MUSICAL SIGNATURE (supplementary): {creative_brief or '(none)'}\n\n"
-        f"{music_spec.suno_rules(spec, genre)}\n\n"
+        f"PROJECT MUSICAL SIGNATURE (supplementary): {creative_brief or '(none)'}\n"
+        f"{_hint_block(style_hint, exclude_hint)}\n"
+        f"{music_spec.suno_rules(spec, genre, arrangement, bpm, rot_specs)}\n\n"
         "Fill in the standard form now and return the JSON. Let the NAME and "
         "DESCRIPTION shape mood, melody and structure; the lead instrument and the "
         "genre profile are fixed."
@@ -651,10 +1181,11 @@ def generate_suno_styles(idea: str, api_config, log=None,
             problems = []
             if non_english_fields(got):
                 problems.append("some fields are not in English; write every field in English")
-            styles, exclusions, form_problems = compose_form_styles(got, spec, genre)
+            styles, exclusions, form_problems, style_tags = _compose_with_hints(
+                got, spec, genre, bpm, style_hint, exclude_hint)
             problems += form_problems
             if not problems:
-                best = (styles, exclusions, got)
+                best = (styles, exclusions, got, style_tags)
                 break
         if attempt >= total:
             break
@@ -665,8 +1196,18 @@ def generate_suno_styles(idea: str, api_config, log=None,
                      {"role": "user", "content": build_repair_message(problems, repairs)}]
     if best is None:
         return None
-    styles, exclusions, fields = best
+    styles, exclusions, fields, style_tags = best
+    if style_tags:
+        _log("Ý tưởng Style của bạn đã đưa vào Styles: " + ", ".join(style_tags))
     styles = compose_project_styles(styles, creative_brief)
+    if exclude_hint:
+        # AI suy tag từ ý tưởng Exclude; thiếu → dùng chính các cụm người dùng gõ.
+        extra = fields.get("extra_exclusions") or exclude_hint
+        merged = merge_user_exclusions(exclusions, extra, spec)
+        if merged != exclusions:
+            _log("Thêm Exclude theo ý tưởng người dùng: "
+                 f"{merged[len(exclusions):].strip(', ')[:200]}")
+        exclusions = merged
     analysis = fields.get("analysis") if isinstance(fields.get("analysis"), dict) else {}
     if analysis.get("arrangement_strategy"):
         _log(f"Hướng phối: {str(analysis['arrangement_strategy'])[:160]}")
@@ -680,6 +1221,7 @@ def generate_suno_styles(idea: str, api_config, log=None,
     return {"styles": styles, "exclusions": exclusions, "fields": fields,
             "analysis": analysis, "prompt_version": PROMPT_VERSION, "repairs": repairs,
             "suno_params": params, "engine": "chatgpt_web" if web else "api",
+            "user_style_tags": style_tags,
             "genre": genre["key"], "instrument": spec["label"] if spec else ""}
 
 

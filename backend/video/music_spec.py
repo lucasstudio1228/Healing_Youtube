@@ -525,8 +525,90 @@ def _competitor_names(spec: dict) -> list[str]:
     return [names.get(f, f) for f in MELODIC_FAMILIES if f not in own]
 
 
-def suno_rules(spec: Optional[dict], genre: dict) -> str:
+# ══════════════════════════════════════════════════════════════════
+# PHỐI KHÍ (2026-12-01): 1 nhạc cụ | mỗi bài 1 nhạc cụ khác | dàn giao hưởng
+# ══════════════════════════════════════════════════════════════════
+ARRANGEMENTS = ("single", "rotate", "orchestral")
+# Gợi ý nhạc cụ xoay vòng hợp thể loại (key INSTRUMENTS) — người dùng tự chọn lại.
+ROTATION_HINTS: dict[str, tuple[str, ...]] = {
+    "lofi": ("piano", "guitar", "kalimba", "vibraphone", "saxophone"),
+    "cafe": ("piano", "saxophone", "guitar", "vibraphone", "clarinet", "cello"),
+    "zen": ("guzheng", "bamboo_flute", "erhu", "pipa", "shakuhachi"),
+    "sleep": ("piano", "harp", "music_box", "cello", "kalimba"),
+    "ambient": ("piano", "handpan", "cello", "harp", "singing_bowls"),
+    "spa": ("harp", "piano", "bamboo_flute", "handpan", "kalimba"),
+    "meditation": ("singing_bowls", "bamboo_flute", "handpan", "harp", "piano"),
+}
+# Dàn giao hưởng mà người dùng không chọn giọng solo → tool chọn theo thể loại
+# (cũng là nhạc cụ nhân vật cầm trong ảnh/clip).
+ORCHESTRA_SOLO_HINTS: dict[str, str] = {
+    "lofi": "piano", "cafe": "piano", "sleep": "piano", "ambient": "cello",
+    "meditation": "cello", "spa": "harp", "zen": "erhu",
+}
+ORCHESTRA_ENSEMBLE = ("a warm full symphony orchestra: legato string section, soft "
+                      "woodwinds (flute, clarinet, oboe), gentle French horns and harp")
+ORCHESTRA_FEATURE = "with the {short} as a featured solo voice"
+ORCHESTRA_EXCLUDE = ("heavy drums", "EDM", "distorted guitar", "synth lead")
+
+
+def suggested_rotation(lead: str, genre_key: str, n: int = 4) -> list[str]:
+    """Nhãn nhạc cụ gợi ý cho chế độ xoay vòng: lead của project đứng đầu."""
+    out: list[str] = []
+    first = find_instrument(lead) if lead else None
+    if first:
+        out.append(first["label"])
+    by_key = {i["key"]: i for i in INSTRUMENTS}
+    for k in ROTATION_HINTS.get(genre_key, ROTATION_HINTS["meditation"]):
+        lab = by_key[k]["label"]
+        if all(not same_instrument(lab, o) for o in out):
+            out.append(lab)
+    return out[:max(2, n)]
+
+
+def orchestra_solo(genre_key: str) -> str:
+    """Nhãn nhạc cụ solo mặc định của dàn giao hưởng theo thể loại."""
+    by_key = {i["key"]: i for i in INSTRUMENTS}
+    return by_key[ORCHESTRA_SOLO_HINTS.get(genre_key, "piano")]["label"]
+
+
+def rotation_specs(names, lead: str = "") -> list[dict]:
+    """Danh sách spec nhạc cụ xoay vòng (bỏ trùng). Rỗng → [lead]."""
+    specs: list[dict] = []
+    for name in [*(names or [])] or [lead]:
+        sp = find_instrument(str(name or ""))
+        if sp and all(sp["label"].lower() != o["label"].lower() for o in specs):
+            specs.append(sp)
+    return specs
+
+
+def suno_rules(spec: Optional[dict], genre: dict, arrangement: str = "single",
+               bpm: int = 0, rotation: Optional[list[dict]] = None) -> str:
     """Khối thông số nhạc cụ + thể loại gửi kèm cho AI viết Styles."""
+    base = _suno_rules_single(spec, genre)
+    extra = []
+    if bpm:
+        extra.append(f"TEMPO FIXED BY THE USER: exactly {int(bpm)} BPM — return bpm = "
+                     f"{int(bpm)} and make groove, melody and structure fit that tempo.")
+    if arrangement == "rotate" and rotation and len(rotation) > 1:
+        names = ", ".join(r["label"] for r in rotation)
+        extra.append(
+            f"ROTATING LEAD (chosen by the user): the tool swaps the lead instrument for "
+            f"each song among: {names}. Write 'mood', 'melody', 'structure', 'mix' and "
+            f"'groove' WITHOUT naming any instrument (say 'the lead'), so every one of "
+            f"these instruments fits, and ALWAYS return a 3-6 chord 'progression' (the "
+            f"tool drops it for one-note-at-a-time instruments).")
+    elif arrangement == "orchestral":
+        extra.append(
+            "ORCHESTRAL ARRANGEMENT (chosen by the user): the tool turns the lead into "
+            "a full symphony orchestra (strings, woodwinds, soft horns, harp)"
+            + (f" featuring the {lead_short(spec)} as a solo voice" if spec else "")
+            + ". Write 'mood', 'melody', 'structure' and 'mix' for a gentle cinematic "
+            "orchestral piece without naming instruments (say 'the lead'), and ALWAYS "
+            "return a 3-6 chord 'progression'.")
+    return "\n".join([base, *extra])
+
+
+def _suno_rules_single(spec: Optional[dict], genre: dict) -> str:
     lo, hi = genre["bpm"]
     rhythm = (f"BEATLESS — no drums, no percussion, no beat; groove = free-flowing rubato"
               if genre["beatless"] else

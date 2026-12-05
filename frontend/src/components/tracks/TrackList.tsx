@@ -12,18 +12,10 @@ function fmtDuration(sec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-const MIN_TRACKS = 15;
-
+// 2026-12-02 bỏ luật bắt buộc 15 bài: mix được với bất kỳ số track nào (≥1).
 export default function TrackList({ tracks, onDelete }: Props) {
-  const needed = MIN_TRACKS - tracks.length;
   return (
     <div>
-      {needed > 0 && (
-        <div className="mb-3 rounded-lg bg-yellow-500/10 px-3 py-2 text-xs text-yellow-300">
-          ⚠️ Need at least {needed} more track{needed > 1 ? 's' : ''} (minimum{' '}
-          {MIN_TRACKS}).
-        </div>
-      )}
       {tracks.length === 0 ? (
         <p className="text-sm text-gray-500">No tracks yet. Scan a folder below.</p>
       ) : (
