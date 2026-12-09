@@ -116,6 +116,14 @@ class JobManager:
             if on_failure:
                 on_failure(mix_id, str(exc))
             self._push_sse(mix_id, "error", {"message": str(exc)})
+            try:                              # popup + kéo tool lên (2026-12-08)
+                from .video.browser_windows import job_failed_alert
+                msg = " ".join(str(exc).split())[:400] or type(exc).__name__
+                job_failed_alert(None, "Mix nhạc",
+                                 f"❌ Lỗi — Mix #{mix_id} đã dừng:\n{msg}\n\n"
+                                 "Mở mục Mix để xem chi tiết rồi chạy lại.")
+            except Exception:
+                pass
         finally:
             job = self.get_status(mix_id)
             self._push_sse(mix_id, "done", {

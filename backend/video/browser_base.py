@@ -312,10 +312,19 @@ class BrowserSession:
             except Exception:
                 self.window_id = None
 
-    def __exit__(self, *exc):
+    def __exit__(self, exc_type=None, exc=None, tb=None):
         # Dọn dẹp KHÔNG được ném lỗi: trình duyệt đã sập/bị đóng tay thì
         # context.close() lỗi — vẫn PHẢI dừng Playwright (không thì luồng worker
         # bị đầu độc) và không che mất lỗi gốc của job.
+        # 2026-12-08: thoát vì LỖI (không phải Huỷ / trình duyệt đã đóng) → GIỮ
+        # trình duyệt + popup để người dùng hiện lên kiểm tra rồi mới đóng.
+        if exc is not None and self.window_id and _should_hold(self, exc):
+            try:
+                from . import browser_windows
+                browser_windows.hold_for_inspection(
+                    self.window_id, hold_message(exc), self.label)
+            except BaseException:                # noqa: BLE001 - không che lỗi gốc
+                pass
         ctx, pw = self.context, self._pw
         self.context, self._pw = None, None
         if self.window_id:
@@ -351,6 +360,37 @@ class BrowserSession:
 
 
 # ── Helper thao tác selector (thử nhiều selector, fallback dần) ──
+
+# ── Lỗi làm dừng auto → giữ trình duyệt cho người dùng kiểm tra ──
+# Không giữ: Huỷ/Tạm dừng; trình duyệt đã đóng/sập (không còn gì để xem); hết
+# chờ đăng nhập/CAPTCHA (đã có popup «cần bạn xử lý» suốt thời gian chờ); cửa
+# sổ người dùng tự mở (hide=False — vốn đang hiện).
+_NO_HOLD_NAMES = ("JobCancelled", "OperationCancelled", "_BrowserClosed",
+                  "TargetClosedError")
+_NO_HOLD_MARKERS = ("LoginRequired", "CaptchaRequired")
+_CLOSED_TEXT = ("has been closed", "browser has disconnected", "target closed",
+                "target page, context or browser has been closed")
+
+
+def _should_hold(sess, exc: BaseException) -> bool:
+    if not isinstance(exc, Exception) or getattr(sess, "hide", None) is False:
+        return False
+    name = type(exc).__name__
+    if name in _NO_HOLD_NAMES or any(m in name for m in _NO_HOLD_MARKERS):
+        return False
+    text = str(exc).lower()
+    return not any(t in text for t in _CLOSED_TEXT)
+
+
+def hold_message(exc: BaseException) -> str:
+    msg = " ".join(str(exc).split())
+    if len(msg) > 400:
+        msg = msg[:400] + "…"
+    head = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+    return ("❌ Lỗi — auto đã dừng:\n" + head + "\n\n"
+            "Trình duyệt đang được GIỮ MỞ để bạn kiểm tra (tối đa 15 phút). "
+            "Bấm «🖥 Hiện trình duyệt» để xem; xem xong bấm «Đóng trình duyệt».")
+
 
 # ── Huỷ NHANH giữa các thao tác Playwright chặn lâu ──────────────
 # Cờ huỷ của job chỉ được kiểm khi job gọi progress_cb → các vòng chờ dài

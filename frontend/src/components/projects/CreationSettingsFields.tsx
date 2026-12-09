@@ -43,13 +43,24 @@ export const DEFAULT_CREATION_SETTINGS: CreationSettings = {
   bpm: 0,
 };
 
+// Ưu tiên DURATION (2026-12-09): số bài lẻ MỚI = đủ thời lượng mix, không lặp bài.
+// Khớp backend/video/suno_service.tracks_for_duration (ước ~150 s/bài,
+// mỗi bài đóng góp ≈ 150 − crossfade − 3 s).
+export const EST_TRACK_SECONDS = 150;
+export const MAX_DURATION_TRACKS = 80;
+export function tracksForDuration(minutes: number, crossfade = 5): number {
+  const per = Math.max(30, EST_TRACK_SECONDS - Math.max(0, crossfade) - 3);
+  const n = Math.ceil((Math.max(0, minutes) * 60) / per);
+  return Math.max(1, Math.min(MAX_DURATION_TRACKS, n));
+}
+
 export const SAMPLE_RATES = [0, 44100, 48000, 88200, 96000, 176400, 192000];
 export const SR_LABEL = (sr: number) => (sr ? `${sr} Hz` : 'Auto (gốc cao nhất)');
 
 export function toSunoSettings(s: CreationSettings): ProjectSunoSettings {
   return {
     preferred_model: s.model.trim() || 'v6',
-    target_tracks: s.targetTracks,
+    target_tracks: tracksForDuration(s.mixDuration, s.crossfade),
     preferred_duration_seconds_min: Math.min(s.durMin, s.durMax),
     preferred_duration_seconds_max: Math.max(s.durMin, s.durMax),
     minimum_duration_seconds: s.durMinimum,
@@ -77,6 +88,7 @@ export default function CreationSettingsFields({
   musicStyle?: string;
 }) {
   const set = (patch: Partial<CreationSettings>) => onChange({ ...value, ...patch });
+  const tracks = tracksForDuration(value.mixDuration, value.crossfade);
   const arrangement: ArrangementValue = {
     arrangement: value.arrangement,
     rotateInstruments: value.rotateInstruments,
@@ -128,9 +140,15 @@ export default function CreationSettingsFields({
               onChange={(e) => set({ model: e.target.value })}
             />
           </label>
-          {num('Số track mục tiêu', value.targetTracks, 1, 60, 15,
-            (n) => set({ targetTracks: n }),
-            `${Math.ceil(value.targetTracks / 2)} lượt Create (giữ cả 2 bài/lượt)`)}
+          <div className="block">
+            <span className={lab}>Số bài (tự tính theo Duration)</span>
+            <div className={`${inp} cursor-default bg-background/60`} title="Ưu tiên thời lượng mix: đủ bài lẻ MỚI cho cả Duration, không lặp bài">
+              ≈ {tracks} bài lẻ mới
+            </div>
+            <span className={hint}>
+              Mix {value.mixDuration}' ÷ ~{EST_TRACK_SECONDS - value.crossfade - 3}s/bài · {Math.ceil(tracks / 2)} lượt Create (giữ cả 2 bài/lượt) · không lặp bài
+            </span>
+          </div>
           {mins('Thời lượng min (phút)', value.durMin, 30, 1200, 180,
             (n) => set({ durMin: n }), 'ưu tiên (mềm)')}
           {mins('Thời lượng max (phút)', value.durMax, 30, 1200, 300,
@@ -157,7 +175,7 @@ export default function CreationSettingsFields({
             <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
               <input type="checkbox" className="h-4 w-4 accent-accent" checked={value.autoContinue}
                      onChange={(e) => set({ autoContinue: e.target.checked })} />
-              Tự chạy tiếp sau khi import đủ {value.targetTracks} WAV: Mix → render Video
+              Tự chạy tiếp sau khi import đủ ~{tracks} WAV (đủ {value.mixDuration}'): Mix → render Video
             </label>
           )}
         </div>
@@ -168,7 +186,7 @@ export default function CreationSettingsFields({
         onChange={set}
         instrument={instrument}
         musicStyle={musicStyle}
-        creates={Math.ceil(value.targetTracks / 2)}
+        creates={Math.ceil(tracks / 2)}
         parts={['bpm']}
       />
 
@@ -176,7 +194,7 @@ export default function CreationSettingsFields({
         <p className={head}>🎚️ Mix settings</p>
         <div className="grid grid-cols-2 gap-3">
           {num('Duration (phút)', value.mixDuration, 1, 720, 120,
-            (n) => set({ mixDuration: n }), 'tổng thời lượng mix = độ dài video')}
+            (n) => set({ mixDuration: n }), `= độ dài video · quyết định số bài (~${tracks} bài, không lặp)`)}
           {num('Crossfade (giây)', value.crossfade, 1, 60, 5, (n) => set({ crossfade: n }))}
           <label className="block">
             <span className={lab}>Sample rate</span>

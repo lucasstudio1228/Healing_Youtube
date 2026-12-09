@@ -17,6 +17,30 @@ class JobCancelled(Exception):
     """Ném từ progress callback khi user bấm Cancel → dừng job hợp tác."""
 
 
+_KIND_LABELS = {"suno": "Suno", "images": "Tạo ảnh", "clips": "Tạo clip",
+                "assemble": "Dựng video", "full": "Auto", "upload": "YouTube",
+                "upload_short": "YouTube Short", "continue": "Chạy tiếp",
+                "prompts": "Viết prompt", "thumbnail": "Thumbnail",
+                "motions": "Chuyển động", "rebuild": "Dựng lại"}
+
+
+def _failure_popup(project_id: int, job, exc: BaseException) -> None:
+    """Job dừng vì lỗi → popup trên tool + kéo tool lên trước (2026-12-08)."""
+    try:
+        from .browser_windows import job_failed_alert
+        kind = getattr(job, "kind", "") or ""
+        label = _KIND_LABELS.get(kind, kind or "Job")
+        msg = " ".join(str(exc).split())
+        if len(msg) > 400:
+            msg = msg[:400] + "…"
+        head = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+        job_failed_alert(project_id, label,
+                         f"❌ Lỗi — auto đã dừng ở bước «{label}» (project #{project_id}):\n"
+                         f"{head}\n\nMở project để xem chi tiết rồi chạy tiếp.")
+    except Exception:
+        pass
+
+
 def _reap_thread_browsers() -> None:
     """Job đã xong mà luồng worker còn phiên Playwright sống = phiên RÒ → dọn
     ngay, kẻo job sau (cùng luồng) lỗi «Sync API inside the asyncio loop»."""
@@ -118,6 +142,11 @@ class VideoJobManager:
     def _run(self, project_id, fn, args, kwargs):
         self._update(project_id, status="running")
         try:
+            from .browser_windows import begin_job
+            begin_job(self._cancels.get(project_id))
+        except Exception:
+            pass
+        try:
             with keep_awake():
                 result = fn(project_id, self._progress(project_id),
                             *args, **kwargs)
@@ -140,6 +169,7 @@ class VideoJobManager:
             self._update(project_id, status="failed", error=detail)
             self._push(project_id, {"type": "error", "message": detail})
             self._push(project_id, {"type": "done", "status": "failed"})
+            _failure_popup(project_id, self.get(project_id), exc)
         finally:
             _reap_thread_browsers()
 

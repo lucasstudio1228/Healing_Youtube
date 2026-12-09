@@ -55,7 +55,8 @@ Sai key / hợp âm / thiếu trường / quá dài / thể loại không nhịp
 | Spa / healing | 55–72 | không nhịp | trưởng, ngũ cung trưởng |
 | Meditation (mặc định) | 50–68 | không nhịp | ngũ cung/Dorian/Lydian |
 
-## 4. Biến thể mỗi lượt Create (15 bài không na ná)
+## 4. Biến thể mỗi lượt Create (các bài không na ná)
+Số bài = theo Duration mix (vd 60' ≈ 26 bài), mix không lặp bài — xem [production-principles.md](production-principles.md).
 Giữ lead + không khí; mỗi lượt đổi BPM (trong dải thể loại), dời giọng (dời cả vòng hợp âm),
 1 màu đệm từ thể loại, motif + arc riêng.
 

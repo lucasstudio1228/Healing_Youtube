@@ -4,6 +4,7 @@ import type { AppSettingsUpdate, ApiTestResult } from '../../types';
 import { YoutubeGpmSettings } from './YoutubeGpmSettings';
 import { ThumbnailAiSettings } from './ThumbnailAiSettings';
 import { AppUpdateSettings } from './AppUpdateSettings';
+import { SunoBrowserSettings } from './SunoBrowserSettings';
 
 interface Props {
   open: boolean;
@@ -216,6 +217,9 @@ export function SettingsModal({ open, onClose }: Props) {
                 )}
               </div>
             )}
+
+            {/* Suno — mở trình duyệt + kiểm tra đăng nhập/selector */}
+            <SunoBrowserSettings />
 
             {/* Thumbnail AI (ảnh + chữ qua API) */}
             <ThumbnailAiSettings />

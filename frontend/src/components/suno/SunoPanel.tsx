@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import NumberInput, { MinutesInput, fmtMinutes } from "../common/NumberInput";
 import {
   useSunoConfig, useSunoStatus, useSunoDryRun, useSunoStart,
-  useSunoResume, useSunoPause, useSunoCancel, useSunoGenerateStyles,
+  useSunoResume, useSunoPause, useSunoCancel, useSunoGenerateStyles, useSunoAcceptPartial,
   useSunoOpenBrowser, useSunoCloseBrowser,
 } from "../../api/suno";
 import { useProject, useUpdateProject } from "../../api/projects";
@@ -155,6 +155,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
   const dryRun = useSunoDryRun(projectId);
   const start  = useSunoStart(projectId);
   const resume = useSunoResume(projectId);
+  const acceptPartial = useSunoAcceptPartial(projectId);
   const pause  = useSunoPause(projectId);
   const cancel = useSunoCancel(projectId);
   const genStyles = useSunoGenerateStyles(projectId);
@@ -293,7 +294,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
     (job.status === "running" || job.status === "pending");
   const selectorCheck = status?.selector_check ?? null;
 
-  const failedAction = [start, dryRun, resume, openBrowser].find((m) => m.isError);
+  const failedAction = [start, dryRun, resume, openBrowser, acceptPartial].find((m) => m.isError);
   const actionError = failedAction ? errText(failedAction.error, "Không gửi được lệnh") : null;
   const queued = job?.status === "pending" ? job.message : "";
 
@@ -362,6 +363,12 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
   const canResume = !busy && phase != null && RESUMABLE.includes(phase);
   const isTerminal = phase != null && TERMINAL.includes(phase);
   const isBlocking = phase != null && BLOCKING.includes(phase);
+  // Batch dừng vì thiếu bài (vd. Suno trả bài quá ngắn, hết lượt Create bù) mà
+  // đã có ≥1 WAV hợp lệ → cho dùng luôn số bài đó (Mix nhận số bài tuỳ ý).
+  const validCount = batch?.validated_tracks ?? 0;
+  const canAcceptPartial = !busy && phase != null && !isTerminal && validCount > 0
+    && validCount < (batch?.target_tracks ?? target)
+    && ["WAITING_FOR_HUMAN", "PAUSED", "FAILED"].includes(phase);
 
   const btn = "rounded-lg px-4 py-2.5 text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
   const primary = `${btn} bg-accent text-white hover:bg-accent-hover`;
@@ -818,6 +825,21 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
               <p className="rounded bg-red-950/30 p-2 text-xs text-red-300 break-words">
                 ⚠️ {actionError}
               </p>
+            )}
+
+            {canAcceptPartial && (
+              <button className={`${btn} w-full border border-emerald-500/30 bg-emerald-950/20 text-emerald-300 hover:bg-emerald-950/40`}
+                      disabled={acceptPartial.isPending}
+                      title="Import các bài đã hợp lệ (≥2 phút); thiếu thời lượng mix thì bù thêm bài ngắn đã tải (dài nhất trước). Mix không lặp bài — không Create thêm, không tốn credit"
+                      onClick={() => {
+                        if (confirm(`Dùng ${validCount}/${batch?.target_tracks ?? target} bài hợp lệ đã có rồi chạy Mix tiếp?
+Thiếu thời lượng mix thì tự bù bằng bài ngắn đã tải (dài nhất trước) — Mix không lặp bài.
+(không Create thêm, 0 credit)`)) {
+                          acceptPartial.mutate();
+                        }
+                      }}>
+                ✅ Dùng {validCount} bài đã có → Mix tiếp (0 credit)
+              </button>
             )}
 
             <div className="grid grid-cols-3 gap-2 pt-1">

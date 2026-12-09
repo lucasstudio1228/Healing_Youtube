@@ -2076,10 +2076,14 @@ SUNO_SELECTORS: dict[str, list[str]] = {
     # Max Mode Off/On.
     "max_mode_off": ["button:has-text('Off')"],
     "max_mode_on":  ["button:has-text('On')"],
-    # Thanh trượt sáng tạo trong More Options (LIVE 2026-10-08, role=slider).
-    "slider_weirdness": ["[role=slider][aria-label='Weirdness']"],
-    "slider_style_influence": ["[role=slider][aria-label='Style Influence']"],
-    "slider_variety": ["[role=slider][aria-label='Variety']"],
+    # Thanh trượt sáng tạo trong More Options (LIVE 2026-10-08 role=slider;
+    # 2026-12-08 Suno chuyển Base UI → input[type=range] ẩn).
+    "slider_weirdness": ["[role=slider][aria-label='Weirdness']",
+                        "input[type=range][aria-label='Weirdness']"],
+    "slider_style_influence": ["[role=slider][aria-label='Style Influence']",
+                              "input[type=range][aria-label='Style Influence']"],
+    "slider_variety": ["[role=slider][aria-label='Variety']",
+                      "input[type=range][aria-label='Variety']"],
     # Nút Create.
     "create_button": [
         "button[aria-label='Create song']",

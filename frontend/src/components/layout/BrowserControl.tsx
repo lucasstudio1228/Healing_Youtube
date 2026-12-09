@@ -136,42 +136,58 @@ export function BrowserAlertPopup() {
   const { data } = useBrowsers();
   const show = useShowBrowser();
   const dismiss = useDismissAlert();
-  const alert = data?.alerts?.[0];
+  const alerts = data?.alerts ?? [];
+  // Popup đang GIỮ trình duyệt (job chờ người dùng) ưu tiên hiện trước.
+  const alert = alerts.find((a) => a.kind === 'hold') ?? alerts[0];
   if (!alert) return null;
-  const more = (data?.alerts.length ?? 1) - 1;
+  const more = alerts.length - 1;
   const time = new Date(alert.created_at * 1000).toLocaleTimeString('vi-VN');
   const busy = show.isPending || dismiss.isPending;
+  const holding = alert.kind === 'hold' && alert.browser_open;
+  const isError = alert.kind === 'hold' || alert.kind === 'error';
+  const canShow = alert.browser_open && !!alert.browser_id;
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#1a1a24] p-5 shadow-2xl">
-        <h2 className="text-base font-semibold text-amber-300">
-          ⚠️ {alert.label} cần bạn xử lý
+      <div
+        className={`w-full max-w-md rounded-2xl border bg-[#1a1a24] p-5 shadow-2xl ${
+          isError ? 'border-red-500/50' : 'border-amber-500/40'
+        }`}
+      >
+        <h2 className={`text-base font-semibold ${isError ? 'text-red-300' : 'text-amber-300'}`}>
+          {isError ? `❌ ${alert.label} lỗi — cần bạn kiểm tra` : `⚠️ ${alert.label} cần bạn xử lý`}
         </h2>
         <p className="mt-1 text-xs text-gray-500">
           {time}
           {alert.project_id != null && ` · project #${alert.project_id}`}
           {more > 0 && ` · còn ${more} thông báo khác`}
         </p>
-        <p className="mt-3 whitespace-pre-wrap text-sm text-gray-200">{alert.message}</p>
-        {!alert.browser_open && (
+        <p className="mt-3 whitespace-pre-wrap break-words text-sm text-gray-200">{alert.message}</p>
+        {alert.browser_id && !alert.browser_open && (
           <p className="mt-2 text-xs text-gray-500">Cửa sổ trình duyệt này đã đóng.</p>
+        )}
+        {holding && !alert.browser_hidden && (
+          <p className="mt-2 text-xs text-emerald-400">
+            Trình duyệt đang hiện — kiểm tra xong quay lại đây bấm «Đóng trình duyệt».
+          </p>
         )}
         <div className="mt-5 flex justify-end gap-2">
           <button
             className="rounded-lg border border-white/10 px-4 py-2 text-sm text-gray-300 hover:text-white disabled:opacity-40"
             disabled={busy}
             onClick={() => dismiss.mutate(alert.id)}
+            title={holding ? 'Tool sẽ đóng trình duyệt đang giữ để kiểm tra' : undefined}
           >
-            Đóng popup
+            {holding ? 'Đóng trình duyệt' : 'Đóng popup'}
           </button>
-          {alert.browser_open && alert.browser_id && (
+          {canShow && (
             <button
               className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-40"
-              disabled={busy}
+              disabled={busy || (holding && !alert.browser_hidden)}
               onClick={() => {
                 show.mutate(alert.browser_id as string);
-                dismiss.mutate(alert.id);
+                // Popup GIỮ trình duyệt: không đóng popup (đóng = đóng trình duyệt).
+                if (!holding) dismiss.mutate(alert.id);
               }}
             >
               🖥 Hiện trình duyệt

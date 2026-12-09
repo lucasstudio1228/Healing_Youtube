@@ -37,8 +37,14 @@ def generate_playlist(
     window: Optional[int] = None,
     rng: Optional[random.Random] = None,
     groups: Optional[dict[str, str]] = None,
+    unique: bool = False,
 ) -> list[Track]:
     """
+    unique=True (mặc định của Mix trong tool từ 2026-12-09): MỖI BÀI TỐI ĐA 1
+    LẦN — chỉ 1 vòng shuffle, dừng khi đủ target hoặc hết bài (mix ngắn hơn
+    yêu cầu chứ KHÔNG lặp bài). Thiếu bài là việc của bước Suno (tạo đủ bài
+    theo duration), không phải của Mix.
+
     Xếp playlist đủ target_seconds theo shuffle-vòng + T+`window`
     (None → max(5, n//2)).
 
@@ -68,7 +74,18 @@ def generate_playlist(
     accumulated = 0.0
 
     if groups:
-        return _generate_grouped(tracks, target_seconds, eff, win, rng, groups)
+        return _generate_grouped(tracks, target_seconds, eff, win, rng, groups,
+                                 unique=unique)
+
+    if unique:
+        pool = list(tracks)
+        rng.shuffle(pool)
+        for t in pool:
+            if accumulated >= target_seconds:
+                break
+            playlist.append(t)
+            accumulated += eff(t)
+        return playlist
 
     while accumulated < target_seconds:
         pool = list(tracks)
@@ -90,7 +107,8 @@ def generate_playlist(
     return playlist
 
 
-def _generate_grouped(tracks, target_seconds, eff, win, rng, groups) -> list[Track]:
+def _generate_grouped(tracks, target_seconds, eff, win, rng, groups,
+                      unique: bool = False) -> list[Track]:
     """Như vòng thường + luật «bài cùng nhóm không đứng cạnh nhau»."""
     def key(t: Track):
         g = groups.get(t.path)
@@ -144,5 +162,7 @@ def _generate_grouped(tracks, target_seconds, eff, win, rng, groups) -> list[Tra
                 break
         out, last_pos, accumulated, _bad = best
         playlist.extend(out)
+        if unique:
+            break           # 1 vòng duy nhất: không bài nào lặp lại
 
     return playlist

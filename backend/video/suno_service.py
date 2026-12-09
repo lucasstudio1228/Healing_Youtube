@@ -162,6 +162,105 @@ def resolve_batch_config(overrides: Optional[dict] = None) -> dict:
     return cfg
 
 
+EST_TRACK_SECONDS = 150.0     # độ dài TB bài Suno hợp lệ (Duration Auto, đo 12/2026)
+MAX_DURATION_TRACKS = 80
+
+
+def tracks_for_duration(minutes: float, crossfade: float = 5.0) -> int:
+    """Số bài lẻ MỚI cần để mix đủ `minutes` phút mà KHÔNG lặp bài
+    (mỗi bài đóng góp ≈ EST_TRACK_SECONDS − crossfade − 3 s cắt lặng)."""
+    sec = max(float(minutes or 0), 0.0) * 60
+    per = max(EST_TRACK_SECONDS - float(crossfade or 0) - 3.0, 30.0)
+    return max(1, min(MAX_DURATION_TRACKS, -(-int(sec) // int(per))))
+
+
+def duration_overrides(project: Optional[Project], overrides: Optional[dict]) -> dict:
+    """Ưu tiên DURATION (2026-12-09): số bài/lượt Create lấy theo thời lượng
+    mix của project, không theo con số «15 bài» cố định."""
+    ov = dict(overrides or {})
+    minutes = float(getattr(project, "mix_duration_minutes", 0) or 0)
+    if minutes <= 0:
+        return ov
+    n = tracks_for_duration(minutes, float(getattr(project, "mix_crossfade_seconds", 5)
+                                           or 5))
+    ov["target_tracks"] = n
+    ov["max_new_song_downloads"] = n
+    ov.pop("max_create_actions", None)
+    return ov
+
+
+def _title_context(project: Project, cfg: dict) -> dict:
+    return {"title": project.name,
+            "instrument": getattr(project, "instrument", "") or "",
+            "mood": (cfg.get("suno_idea") or cfg.get("preset_label") or "")[:300]}
+
+
+def _api_config():
+    try:
+        from backend.database import DB_PATH
+        from backend.core_bridge import get_api_config_from_db
+        return get_api_config_from_db(str(DB_PATH))
+    except Exception:
+        return None
+
+
+def _plan_track_titles(project: Project, cfg: dict, log=None) -> None:
+    """Đặt tên bài TRƯỚC khi Create + ghi tracklist_youtube.txt (2026-12-09)."""
+    from backend.video import track_titles
+    want = int(cfg.get("target_tracks", 15))
+    have = list(cfg.get("track_titles") or [])
+    if len(have) >= want:
+        return
+    try:
+        names, source = track_titles.plan_titles(
+            want - len(have), _title_context(project, cfg), _api_config())
+        cfg["track_titles"] = have + names
+        path = track_titles.write_plan_txt(
+            vconfig.project_dir(project.id, project.name), project.name,
+            cfg["track_titles"])
+        if log:
+            log(f"Đã đặt {len(cfg['track_titles'])} tên bài ({source}) → {path.name}.")
+    except Exception as e:      # noqa: BLE001 — đặt tên không được chặn Suno
+        if log:
+            log(f"Không đặt trước được tên bài: {e} — Mix sẽ tự đặt tên.")
+
+
+def _assign_imported_titles(session: Session, batch: SunoBatch, project: Optional[Project],
+                            dest_dir: Path, log) -> None:
+    """Gắn tên đã lên kế hoạch cho từng WAV đã import (theo thứ tự), thiếu thì
+    đặt thêm (không trùng) → suno_tracks/track_titles.json + cập nhật txt."""
+    from backend.video import track_titles
+    try:
+        cfg = json.loads(batch.config_json or "{}")
+        rows = session.exec(select(SunoCandidate).where(
+            SunoCandidate.batch_id == batch.id,
+            SunoCandidate.imported == True)       # noqa: E712
+            .order_by(SunoCandidate.id)).all()
+        files = [Path(c.wav_path).name for c in rows if c.wav_path]
+        side = track_titles.read_sidecar(dest_dir)
+        todo = [f for f in files if f not in side]
+        if not todo:
+            return
+        used = set(side.values())
+        pool = [t for t in (cfg.get("track_titles") or []) if t not in used]
+        if len(pool) < len(todo) and project is not None:
+            more, _ = track_titles.plan_titles(len(todo) - len(pool),
+                                               _title_context(project, cfg), _api_config())
+            cfg["track_titles"] = list(cfg.get("track_titles") or []) + more
+            pool += more
+            batch.config_json = json.dumps(cfg, ensure_ascii=False)
+            session.add(batch)
+            session.commit()
+        track_titles.assign(dest_dir, dict(zip(todo, pool)))
+        if project is not None:
+            names = [track_titles.read_sidecar(dest_dir).get(f) for f in files]
+            track_titles.write_plan_txt(dest_dir.parent, project.name,
+                                        [n for n in names if n])
+        log(f"Đã gắn tên cho {min(len(todo), len(pool))} bài → {track_titles.SIDECAR}.")
+    except Exception as e:      # noqa: BLE001
+        log(f"Không gắn được tên bài: {e} — Mix sẽ tự đặt tên.")
+
+
 def creates_needed(target: int, keep_both: bool) -> int:
     """Số lượt Create cơ bản để đủ `target` bài: giữ cả 2 bài/lượt → ⌈target/2⌉
     (15 bài → 8 lượt, dư 1 bài dự phòng miễn phí); cách cũ 1 bài/lượt → target."""
@@ -421,6 +520,7 @@ def _import_validated_tracks(session: Session, batch: SunoBatch,
             SunoCandidate.imported == True)).all().__len__()   # noqa: E712
     session.commit()
     log(f"Đã import {imported} track mới (tổng imported={batch.imported_tracks}).")
+    _assign_imported_titles(session, batch, project, dest_dir, log)
     return imported
 
 
@@ -478,7 +578,11 @@ def _run_step0(project_id: int, report: Callable, log: Callable, *, dry_run: boo
             if batch is None or batch.phase in _TERMINAL:
                 raise SunoError("Không có batch Suno nào đang dở để resume.")
         if batch is None:
+            overrides = duration_overrides(project, overrides)
             cfg = resolve_batch_config(overrides)
+            log(f"Ưu tiên DURATION: mix {project.mix_duration_minutes:g}' → cần ~"
+                f"{cfg['target_tracks']} bài lẻ MỚI (không lặp), "
+                f"{cfg['max_create_actions']} lượt Create.")
             cfg = prepare_batch_prompts(project, cfg, log)
             staging = vconfig.SUNO_STAGING_ROOT / f"project_{project_id}" / uuid.uuid4().hex[:8]
             staging.mkdir(parents=True, exist_ok=True)
@@ -500,6 +604,8 @@ def _run_step0(project_id: int, report: Callable, log: Callable, *, dry_run: boo
             raise ValueError("Batch cũ đã tạo nhạc nhưng chưa có prompt plan. Không đổi bản sắc "
                              "giữa batch; hoàn tất/kiểm tra batch cũ trước khi chạy project mới.")
         cfg = prepare_batch_prompts(project, cfg, log)
+        if not dry_run:
+            _plan_track_titles(project, cfg, log)
         batch.config_json = json.dumps(cfg, ensure_ascii=False)
         session.add(batch)
         session.commit()
@@ -628,6 +734,15 @@ class _SunoBrowser:
         return self
 
     def __exit__(self, *exc) -> None:
+        # Truyền lỗi xuống BrowserSession → lỗi làm dừng Suno thì giữ trình
+        # duyệt + popup cho người dùng kiểm tra (browser_windows.hold_for_inspection).
+        if self.bs is not None and len(exc) == 3 and exc[1] is not None:
+            bs, self.bs = self.bs, None
+            try:
+                bs.__exit__(*exc)
+            except Exception:
+                pass
+            return
         self.close()
 
 
@@ -752,9 +867,11 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
 
         # Đủ 15 hợp lệ chưa?
         valid = _count(session, batch, validation_status="valid", selected=True)
+        if valid < target and _duration_autofill(session, batch, cfg, log):
+            valid = _count(session, batch, validation_status="valid", selected=True)
+            target = valid
         if valid < target:
-            msg = (f"Mới có {valid}/{target} WAV hợp lệ — bấm Resume để tải lại "
-                   f"bài lỗi (miễn phí) hoặc kiểm tra thủ công.")
+            msg = _shortfall_message(session, batch, cfg, valid, target)
             log(f"DỪNG: {msg}")
             _touch(session, batch, WAITING_FOR_HUMAN, msg)
             return _summary(session, batch, dry_run=False, credits=credits)
@@ -765,6 +882,17 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
         _import_validated_tracks(session, batch, log)
         _touch(session, batch, IMPORTED, f"Đã import {target} track vào project.")
 
+    _continue_downstream(session, batch, cfg, log)
+    _touch(session, batch, COMPLETED, "Hoàn tất STEP 0.")
+    return _summary(session, batch, dry_run=False, credits=None)
+
+
+_MIX_WAIT_MAX_SEC = 4 * 3600
+
+
+def _continue_downstream(session: Session, batch: SunoBatch, cfg: dict,
+                         log: _LOG) -> None:
+    """Sau import: tự chạy Mix (+ Video nếu không phải Auto Audio)."""
     # ── auto-continue workflow (ngoài browser session) ──
     # 15 WAV đã import → tự động chạy Mix (Audio) trên chính project này, và ép
     # render Video sau khi mix xong (Suno → Mix → Video, không cần bật auto_video
@@ -778,6 +906,15 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
                else "Tự chạy tiếp: Mix → render Video…")
         try:
             from backend.routers.mixes import start_mix_for_project
+            from backend.job_manager import job_manager as _mix_jobs
+            # 2026-12-09: 2 project xong Suno liền nhau → mix trước đang render
+            # thì CHỜ (huỷ được) rồi mới Mix, không bỏ qua auto-continue.
+            waited = 0.0
+            while _mix_jobs.is_busy() and waited < _MIX_WAIT_MAX_SEC:
+                if waited == 0:
+                    log("Đang có mix khác render — chờ xong rồi tự Mix project này.")
+                _countdown(30, "Chờ mix khác render xong rồi Mix project này")
+                waited += 30
             mix_id = start_mix_for_project(batch.project_id, force_video=not audio_only,
                                            skip_video=audio_only)
             log(f"Đã bắt đầu Mix #{mix_id}. " + (
@@ -785,8 +922,171 @@ def _drive_batch(session: Session, batch: SunoBatch, cfg: dict,
                 if audio_only else "Video sẽ tự render sau khi mix xong."))
         except Exception as e:      # noqa: BLE001 — downstream là bước phụ
             log(f"Không tự chạy tiếp workflow: {e}. Bạn có thể chạy Mix thủ công.")
-    _touch(session, batch, COMPLETED, "Hoàn tất STEP 0.")
-    return _summary(session, batch, dry_run=False, credits=None)
+
+
+def _duration_autofill(session: Session, batch: SunoBatch, cfg: dict,
+                       log: _LOG) -> bool:
+    """Ưu tiên DURATION (2026-12-09): thiếu bài so với số dự tính nhưng
+    - bài hợp lệ đã ĐỦ thời lượng mix → dùng luôn; hoặc
+    - đã hết lượt Create bù và bài hợp lệ + bài ngắn đã tải (≥60 s) đủ thời
+      lượng → thêm bài ngắn rồi đi tiếp.
+    Trả True khi đủ thời lượng (mọi bài hợp lệ được chọn để import)."""
+    rows = session.exec(select(SunoCandidate)
+                        .where(SunoCandidate.batch_id == batch.id)).all()
+    good = [c for c in rows if c.validation_status == "valid"
+            and c.wav_path and Path(c.wav_path).exists()]
+    if not good:
+        return False
+    project = session.get(Project, batch.project_id)
+    fill, enough = _short_fill(rows, good, project, cfg)
+    if not enough:
+        return False
+    exhausted = batch.create_actions_used >= (int(cfg.get("max_create_actions", 15))
+                                             + int(cfg.get("max_replacement_creates", 5)))
+    if fill and not exhausted:
+        return False            # còn lượt Create bù → để vòng tạo bài lo (bài ≥2')
+    for c in good:
+        if not c.selected:
+            c.selected, c.is_spare = True, False
+            session.add(c)
+    session.commit()
+    _apply_short_fill(session, fill)
+    log(f"Ưu tiên DURATION: {len(good)} bài hợp lệ"
+        + (f" + {len(fill)} bài ngắn đã tải" if fill else "")
+        + " đã ĐỦ thời lượng mix (không lặp bài) → import + Mix tiếp.")
+    return True
+
+
+def _shortfall_message(session: Session, batch: SunoBatch, cfg: dict,
+                       valid: int, target: int) -> str:
+    """Thông báo khi dừng vì thiếu WAV hợp lệ. Hết lượt Create bù mà bài thiếu
+    chỉ do QUÁ NGẮN thì Resume không giúp gì → chỉ rõ lựa chọn (2026-12-08)."""
+    rows = session.exec(select(SunoCandidate)
+                        .where(SunoCandidate.batch_id == batch.id)).all()
+    short = sum(1 for c in rows if c.validation_status == "invalid"
+                and "ngắn" in (c.validation_error or "").lower())
+    base_budget = int(cfg.get("max_create_actions", 15))
+    max_extra = int(cfg.get("max_replacement_creates", 5))
+    exhausted = batch.create_actions_used >= base_budget + max_extra
+    if exhausted and valid >= 1:
+        why = (f"{short} bài Suno trả về bị loại vì QUÁ NGẮN (<{_min_seconds(cfg)} s)"
+               if short else "các bài còn lại không hợp lệ")
+        return (f"Mới có {valid}/{target} WAV hợp lệ — đã dùng hết {max_extra} lượt "
+                f"Create bù ({why}). Resume sẽ KHÔNG tạo thêm bài. Chọn «Dùng {valid} "
+                f"bài đã có → Mix tiếp» (0 credit; thiếu thời lượng thì tự bù bằng bài ngắn "
+                f"đã tải, không lặp bài) hoặc kiểm tra thủ công.")
+    return (f"Mới có {valid}/{target} WAV hợp lệ — bấm Resume để tải lại "
+            f"bài lỗi (miễn phí) hoặc kiểm tra thủ công.")
+
+
+def _min_seconds(cfg: dict) -> int:
+    try:
+        return int(cfg.get("minimum_duration_seconds")
+                   or getattr(vconfig.SUNO, "minimum_duration_seconds", 120))
+    except Exception:
+        return 120
+
+
+SHORT_FILL_FLOOR_SECONDS = 60      # bài ngắn hơn mức này không bao giờ dùng
+_DEAD_AIR_MARGIN = 3.0             # giây/bài ước lượng bị cắt đầu/đuôi khi mix
+
+
+def _short_fill(rows: list, good: list, project: Optional[Project],
+                cfg: dict) -> tuple[list, bool]:
+    """Ưu tiên DURATION (2026-12-09): bài hợp lệ chưa đủ thời lượng mix của
+    project → bù bằng các bài CHỈ bị loại vì quá ngắn (WAV đã tải, ≥60 s), dài
+    nhất trước, tới khi đủ. Mix không lặp bài nên thiếu bài = mix ngắn hụt."""
+    if project is None:
+        return [], False
+    target = float(project.mix_duration_minutes or 0) * 60
+    xf = float(project.mix_crossfade_seconds or 0)
+    if target <= 0:
+        return [], True
+
+    def eff(c) -> float:
+        return max(float(c.verified_duration_seconds or 0) - xf - _DEAD_AIR_MARGIN, 1.0)
+
+    have = sum(eff(c) for c in good)
+    if have >= target:
+        return [], True
+    shorts = sorted(
+        (c for c in rows if c.validation_status == "invalid"
+         and "ngắn" in (c.validation_error or "").lower()
+         and (c.verified_duration_seconds or 0) >= SHORT_FILL_FLOOR_SECONDS
+         and c.wav_path and Path(c.wav_path).exists()),
+        key=lambda c: -(c.verified_duration_seconds or 0))
+    out = []
+    for c in shorts:
+        if have >= target:
+            break
+        out.append(c)
+        have += eff(c)
+    return out, have >= target
+
+
+def _apply_short_fill(session: Session, fill: list) -> None:
+    for c in fill:
+        d = round(c.verified_duration_seconds or 0)
+        c.selected, c.is_spare = True, False
+        c.validation_status = "valid"
+        c.validation_error = (f"Bài ngắn {d}s — dùng để ĐỦ thời lượng mix "
+                              f"(ưu tiên duration, không lặp bài).")
+        session.add(c)
+    session.commit()
+
+
+def accept_partial_tracks(project_id: int, progress_cb: Callable) -> dict:
+    """Dùng các WAV ĐÃ hợp lệ của batch đang dở (thiếu bài so với target) →
+    import vào project → tự chạy Mix tiếp như luồng thường. KHÔNG mở trình
+    duyệt, KHÔNG Create/tải → 0 credit. Từ 2026-12-02 Mix nhận số bài tuỳ ý
+    (MIN_TRACKS=1) nên lô dừng ở 8/15 vẫn đi tiếp được (2026-12-08)."""
+    def log(msg: str) -> None:
+        progress_cb(msg, 50.0)
+
+    with Session(engine) as session:
+        batch = get_active_batch(session, project_id)
+        if batch is None or batch.phase in _TERMINAL:
+            raise SunoError("Không có batch Suno nào đang dở để dùng bài đã có.")
+        cfg = json.loads(batch.config_json or "{}")
+        if batch.staging_dir:
+            log = _file_logger(Path(batch.staging_dir) / "_suno.log", log)
+        rows = session.exec(select(SunoCandidate)
+                            .where(SunoCandidate.batch_id == batch.id)).all()
+        good = [c for c in rows if c.validation_status == "valid"
+                and c.wav_path and Path(c.wav_path).exists()]
+        if not good:
+            raise SunoError("Batch chưa có WAV hợp lệ nào — không có gì để Mix.")
+        project = session.get(Project, project_id)
+        fill, _enough = _short_fill(rows, good, project, cfg)
+        token = _acquire_lock(session, batch)
+        try:
+            for c in good:
+                if not c.selected:
+                    c.selected, c.is_spare = True, False
+                    session.add(c)
+            session.commit()
+            _apply_short_fill(session, fill)
+            if fill:
+                log(f"Ưu tiên DURATION: {len(good)} bài ≥{_min_seconds(cfg)}s chưa đủ "
+                    f"mix — thêm {len(fill)} bài ngắn đã tải (dài nhất trước) để đủ "
+                    f"thời lượng mà KHÔNG lặp bài.")
+            good = good + fill
+            target = int(cfg.get("target_tracks", batch.target_tracks or 15))
+            log(f"Người dùng chọn dùng {len(good)}/{target} bài đã có → "
+                f"import + Mix tiếp (không Create thêm, 0 credit).")
+            _touch(session, batch, READY_FOR_IMPORT,
+                   f"Dùng {len(good)}/{target} bài hợp lệ đã có.")
+            n = _import_validated_tracks(session, batch, log)
+            _touch(session, batch, IMPORTED,
+                   f"Đã import {len(good)} track (thiếu so với {target}, người dùng "
+                   f"chấp nhận).")
+            progress_cb(f"Đã import {n} bài mới — chạy tiếp Mix…", 80.0)
+            _continue_downstream(session, batch, cfg, log)
+            _touch(session, batch, COMPLETED,
+                   f"Hoàn tất STEP 0 với {len(good)}/{target} bài.")
+            return _summary(session, batch, dry_run=False, credits=None)
+        finally:
+            _release_lock(session, batch)
 
 
 # Suno chỉ nhận ~10 lượt Create đang render cùng lúc: 2026-09-28 bấm 11 lượt

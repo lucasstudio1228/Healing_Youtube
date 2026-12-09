@@ -113,5 +113,48 @@ class SliderTests(unittest.TestCase):
         self.assertEqual(d.page.keyboard.presses, 0)
 
 
+class RangeInputSlider(FakeSlider):
+    """LIVE 2026-12-08 (Base UI): <input type=range> — chỉ có min/max, KHÔNG có
+    aria-valuemin/max; Variety 0–4."""
+    def __init__(self, value, lo, hi, **kw):
+        super().__init__(value, **kw)
+        self.lo, self.hi = lo, hi
+
+    def get_attribute(self, name):
+        return {"aria-valuenow": str(self.value), "min": str(self.lo),
+                "max": str(self.hi), "aria-label": "Variety"}.get(name)
+
+
+class RangeMouse(FakeMouse):
+    def up(self):
+        if self.pressed and self.works:
+            v = self.s.lo + (self.x - self.s.x0) / self.s.w * (self.s.hi - self.s.lo)
+            self.s.value = int(round(max(self.s.lo, min(self.s.hi, v))))
+        self.pressed = False
+
+
+@patch.object(suno_driver, "wait_ms", lambda page, ms: None)
+class RangeInputTests(unittest.TestCase):
+    def test_variety_uses_min_max_attrs(self):
+        s = RangeInputSlider(2, 0, 4)
+        d = _driver(s)
+        d.page.mouse = RangeMouse(s)
+        self.assertEqual(d._slider_range(s), (0, 4))
+        self.assertEqual(d.set_slider("variety", 0), 0)
+
+    def test_selectors_include_range_input(self):
+        d = SunoDriver(FakePage(FakeSlider()), selectors={
+            "slider_variety": ["[role=slider][aria-label='Variety']"]})
+        sels = d._slider_sels("variety")
+        self.assertIn("input[type=range][aria-label='Variety']", sels)
+        self.assertEqual(len(sels), len(set(sels)))
+
+    def test_missing_slider_still_reports_ui_changed(self):
+        d = SunoDriver(FakePage(FakeSlider()), selectors={})
+        d._slider = lambda key: None
+        with self.assertRaises(SunoUIChanged):
+            d.set_slider("variety", 0)
+
+
 if __name__ == "__main__":
     unittest.main()

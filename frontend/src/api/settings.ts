@@ -110,3 +110,37 @@ function useChatGPTWindowAction(action: 'open' | 'close') {
 
 export const useOpenChatGPT = () => useChatGPTWindowAction('open');
 export const useCloseChatGPT = () => useChatGPTWindowAction('close');
+
+// ── Suno — mở trình duyệt để kiểm tra đăng nhập + selector (2026-12-08) ──
+export interface SunoWindowStatus {
+  open: boolean;
+  status: string | null;
+  message: string;
+  error?: string | null;
+  logged_in?: boolean | null;
+  summary?: { page_ok?: number; page_total?: number; healed?: string[]; missing?: string[] } | null;
+  checked_at?: string | null;
+}
+
+export function useSunoWindow() {
+  return useQuery<SunoWindowStatus>({
+    queryKey: ['settings', 'suno-browser'],
+    queryFn: async () => (await api.get('/api/settings/suno-browser')).data,
+    refetchInterval: (query) => (query.state.data?.open ? 3000 : false),
+  });
+}
+
+function useSunoWindowAction(action: 'open' | 'close') {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () =>
+      (await api.post(`/api/settings/suno-browser/${action}`)).data as SunoWindowStatus,
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ['settings', 'suno-browser'] });
+      queryClient.invalidateQueries({ queryKey: ['global-tasks'] });
+    },
+  });
+}
+
+export const useOpenSunoBrowser = () => useSunoWindowAction('open');
+export const useCloseSunoBrowser = () => useSunoWindowAction('close');

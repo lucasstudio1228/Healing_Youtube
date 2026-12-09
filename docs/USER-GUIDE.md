@@ -103,6 +103,8 @@ Vào trang **Projects** → **➕ New Project**, chọn các mục sau.
 | **🎵 Tạo & AUTO AUDIO** | Suno → QC → Mix rồi dừng |
 | **Không tự chạy** | Bạn bấm từng bước trong trang project |
 
+**Duration quyết định số bài:** chọn Duration mix (vd 60 phút) → tool tự tính số bài lẻ MỚI cần tạo (~26 bài), mix KHÔNG lặp bài, tên từng bài được đặt sẵn trước khi Create và ghi vào `tracklist_youtube.txt` trong thư mục project (sau Mix có thêm mốc thời gian — tiện dán lên YouTube). Chi tiết: [production-principles.md](production-principles.md).
+
 Trạng thái 7 bước hiện ngay trên thẻ project. Thanh tác vụ cho biết việc đang chạy.
 
 ### Các bước trong trang project

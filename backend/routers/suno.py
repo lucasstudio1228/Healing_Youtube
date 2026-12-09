@@ -382,6 +382,24 @@ def suno_resume(project_id: int, db: Session = Depends(get_session)):
             "mode": "resume", "message": queued}
 
 
+@router.post("/accept-partial")
+def suno_accept_partial(project_id: int, db: Session = Depends(get_session)):
+    """Dùng các WAV ĐÃ hợp lệ của batch đang dở (thiếu so với target, vd. bài
+    Suno quá ngắn và đã hết lượt Create bù) → import + tự chạy Mix tiếp.
+    KHÔNG mở trình duyệt, KHÔNG Create/tải → 0 credit."""
+    _project_or_404(db, project_id)
+    batch = suno_service.batch_status(project_id)
+    if not batch or batch.get("phase") in ("COMPLETED", "CANCELLED"):
+        raise HTTPException(409, "Không có batch Suno nào đang dở.")
+    if not (batch.get("validated_tracks") or 0):
+        raise HTTPException(409, "Batch chưa có WAV hợp lệ nào — không có gì để Mix.")
+    queued = _guard_busy(db, project_id, allow_queue=True)
+    video_job_manager.submit(project_id, "suno", suno_service.accept_partial_tracks,
+                             queued_message=queued)
+    return {"status": "queued" if queued else "submitted", "kind": "suno",
+            "mode": "accept-partial", "message": queued}
+
+
 @router.post("/pause")
 def suno_pause(project_id: int, db: Session = Depends(get_session)):
     """Tạm dừng: dừng ở checkpoint gần nhất, giữ state để resume."""

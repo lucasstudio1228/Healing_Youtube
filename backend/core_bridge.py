@@ -369,6 +369,25 @@ def sibling_groups(db_path: str, paths: list[str]) -> dict[str, str]:
     return {k: g for k, g in out.items() if sizes[g] >= 2}
 
 
+def _write_youtube_tracklist(playlist, timestamps, output_dir: str) -> None:
+    """tracklist_youtube.txt («mm:ss Tên bài») trong thư mục mix + thư mục
+    project (cạnh suno_tracks/) để dán khi upload YouTube. Lỗi không chặn mix."""
+    try:
+        from backend.video import track_titles
+        name = Path(output_dir).name
+        dirs = [Path(output_dir)]
+        for t in playlist:
+            parent = Path(t.path).parent
+            if parent.name == "suno_tracks":
+                dirs.append(parent.parent)
+                name = parent.parent.name
+                break
+        for d in dirs:
+            track_titles.write_timestamped_txt(d, name, timestamps)
+    except Exception as e:      # noqa: BLE001
+        print(f"  ⚠️  Không ghi được tracklist_youtube.txt: {e}")
+
+
 def run_mix_job(
     mix_id: int,
     progress_cb,           # callback(step, step_name, percent, message="")
@@ -417,11 +436,19 @@ def run_mix_job(
     playlist = generate_playlist(tracks, target_seconds, crossfade_seconds,
                                  effective=effective,
                                  groups=sibling_groups(db_path,
-                                                       [t.path for t in tracks]))
+                                                       [t.path for t in tracks]),
+                                 unique=True)     # 2026-12-09: KHÔNG lặp bài
 
     # Step 4/6 – Name tracks
     progress_cb(4, "Naming tracks", 55.0)
-    names = generate_names(len(playlist), api_config)
+    # 2026-12-09: tên đã đặt TRƯỚC khi Create (suno_tracks/track_titles.json)
+    # → dùng đúng tên đó; bài chưa có tên (thêm tay) mới đặt tên mới.
+    from backend.video import track_titles
+    planned = track_titles.titles_for_paths([t.path for t in playlist])
+    missing = [t for t in playlist if t.path not in planned]
+    extra = iter(generate_names(len(missing), api_config) if missing else [])
+    names = [planned.get(t.path) or next(extra, f"Track {i + 1}")
+             for i, t in enumerate(playlist)]
 
     # Step 5/6 – Render mix (dùng preloaded audio)
     output_wav = os.path.join(output_dir, "mix.wav")
@@ -459,6 +486,7 @@ def run_mix_job(
         channels=info.channels,
     )
     _write_loudness_info(files, loudness)
+    _write_youtube_tracklist(playlist, timestamps, output_dir)
 
     # Done
     progress_cb(6, "Completed", 100.0)
@@ -544,6 +572,7 @@ def run_patch_mix_job(
         channels=info.channels,
     )
     _write_loudness_info(files, loudness)
+    _write_youtube_tracklist([lib[p] for p in seq], timestamps, output_dir)
     progress_cb(6, "Completed", 100.0)
     return {
         "total_duration_seconds": info.duration,

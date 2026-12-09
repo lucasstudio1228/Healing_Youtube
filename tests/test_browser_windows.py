@@ -183,3 +183,206 @@ class SessionLabelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HideWindowGeometryTest(unittest.TestCase):
+    """LIVE 2026-12-08: SetWindowPlacement ra ngoài màn hình bị Windows kéo về
+    màn hình chính → cửa sổ «đang ẩn» vẫn hiện. Phải dùng SetWindowPos."""
+
+    def _fake_user32(self, zoomed):
+        calls = []
+
+        class U:
+            def GetWindowPlacement(self, hwnd, ref):
+                return 1
+
+            def SetWindowPlacement(self, hwnd, ref):
+                calls.append(("placement",))
+                return 1
+
+            def SetWindowPos(self, hwnd, after, x, y, w, h, flags):
+                calls.append(("pos", x, y, w, h, flags))
+                return 1
+
+            def IsZoomed(self, hwnd):
+                return zoomed
+
+            def IsIconic(self, hwnd):
+                return 0
+        return U(), calls
+
+    def _run(self, zoomed):
+        u, calls = self._fake_user32(zoomed)
+        with mock.patch.object(bw, "_user32", lambda: u), \
+                mock.patch.object(bw, "_offscreen_rect", lambda: (4200, 0, 6760, 1392)), \
+                mock.patch.object(bw, "_work_area", lambda: (0, 0, 2560, 1392)):
+            bw._hide_window(123, {})
+        return calls
+
+    def test_moves_offscreen_with_setwindowpos(self):
+        calls = self._run(zoomed=0)
+        self.assertEqual(calls[-1][:5], ("pos", 4200, 0, 2560, 1392))
+        self.assertTrue(calls[-1][5] & 0x0010)                  # SWP_NOACTIVATE
+        self.assertNotIn(("placement",), calls)
+
+    def test_maximized_is_restored_then_moved(self):
+        calls = self._run(zoomed=1)
+        self.assertEqual(calls[0], ("placement",))
+        self.assertEqual(calls[-1][:3], ("pos", 4200, 0))
+
+
+_ORIG_RAISE = bw.raise_tool_window
+
+
+class ToolRaiseAndHoldTest(_Base):
+    """2026-12-08: popup MỚI kéo tool lên; lỗi → giữ trình duyệt chờ kiểm tra."""
+
+    def setUp(self):
+        super().setUp()
+        self.raises: list[bool] = []
+        p = mock.patch.object(bw, "raise_tool_window",
+                              lambda force=False: self.raises.append(force) or "foreground")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_real_raise_is_skipped_under_unittest(self):
+        self.assertTrue(bw._under_test())     # _win() bị mock True vẫn phải chặn
+        self.assertEqual(_ORIG_RAISE(force=True), "skipped")
+
+    def test_new_alert_raises_tool_update_does_not(self):
+        bid = bw.register_pid(5, "Suno")
+        bw.post_alert("Suno", "CAPTCHA", bid)
+        bw.post_alert("Suno", "vẫn chờ CAPTCHA", bid)       # nhắc lại → không giật
+        self.assertEqual(self.raises, [False])
+        bw.post_alert("X", "y", raise_tool=False)
+        self.assertEqual(len(self.raises), 1)
+
+    def test_hold_until_dismissed(self):
+        import threading
+        bid = bw.register_pid(5, "Suno")
+        out = {}
+        t = threading.Thread(target=lambda: out.setdefault(
+            "r", bw.hold_for_inspection(bid, "Lỗi X", poll=0.02)))
+        t.start()
+        for _ in range(200):
+            al = bw.list_alerts()
+            if al:
+                break
+            import time as _t
+            _t.sleep(0.01)
+        self.assertEqual(al[0]["kind"], "hold")
+        self.assertTrue(al[0]["browser_open"])
+        self.assertTrue(bw.dismiss_alert(al[0]["id"]))
+        t.join(5)
+        self.assertEqual(out["r"], "dismissed")
+        self.assertIn(True, self.raises)                   # ép kéo tool lên
+
+    def test_hold_ends_when_browser_closed_or_cancelled(self):
+        import threading
+        bid = bw.register_pid(5, "Suno")
+        self.dead.add(5)
+        self.assertEqual(bw.hold_for_inspection(bid, "m", poll=0.01), "skipped")
+        self.dead.clear()
+        ev = threading.Event()
+        ev.set()
+        bw.begin_job(ev)
+        self.assertEqual(bw.hold_for_inspection(bid, "m", poll=0.01), "cancelled")
+        self.assertEqual(bw.list_alerts(), [])
+        bw.begin_job(None)
+        calls = {"n": 0}
+
+        def alive(pid):
+            calls["n"] += 1
+            return calls["n"] < 3
+        with mock.patch.object(bw, "_pid_alive", alive):
+            self.assertEqual(bw.hold_for_inspection(bid, "m", poll=0.01), "closed")
+        self.assertEqual(bw.list_alerts(), [])
+
+    def test_hold_timeout_keeps_error_popup(self):
+        bid = bw.register_pid(5, "Suno")
+        self.assertEqual(bw.hold_for_inspection(bid, "Lỗi Y", timeout=0, poll=0.01), "timeout")
+        al = bw.list_alerts()
+        self.assertEqual(al[0]["kind"], "error")
+        self.assertIn("Lỗi Y", al[0]["message"])
+
+    def test_job_failed_alert_skips_after_hold_and_attaches_browser(self):
+        bid = bw.register_pid(5, "Suno", project_id=42)
+        bw.hold_for_inspection(bid, "m", timeout=0, poll=0.01)
+        self.assertIsNone(bw.job_failed_alert(42, "Suno", "lỗi"))   # đã có popup giữ
+        bw._reset_for_tests()
+        bid = bw.register_pid(6, "Muse.ai", project_id=43)
+        a = bw.job_failed_alert(43, "Tạo clip", "lỗi clip")
+        self.assertEqual((a["kind"], a["browser_id"], a["project_id"]), ("error", bid, 43))
+        b = bw.job_failed_alert(99, "Dựng video", "lỗi render")
+        self.assertIsNone(b["browser_id"])
+
+
+class SessionHoldOnErrorTest(unittest.TestCase):
+    def _sess(self, hide=None):
+        from backend.video.browser_base import BrowserSession
+        s = BrowserSession.__new__(BrowserSession)
+        s.window_id, s.label, s.hide = "w1", "Gemini", hide
+        s.context = s._pw = s._old_policy = None
+        return s
+
+    def test_should_hold_rules(self):
+        from backend.video.browser_base import _should_hold
+
+        class SunoCaptchaRequired(Exception):
+            pass
+
+        class JobCancelled(Exception):
+            pass
+        s = self._sess()
+        self.assertTrue(_should_hold(s, RuntimeError("Không thấy nút Create")))
+        self.assertFalse(_should_hold(s, JobCancelled()))
+        self.assertFalse(_should_hold(s, SunoCaptchaRequired("x")))
+        self.assertFalse(_should_hold(s, RuntimeError("Target page, context or browser has been closed")))
+        self.assertFalse(_should_hold(s, KeyboardInterrupt()))
+        self.assertFalse(_should_hold(self._sess(hide=False), RuntimeError("x")))
+
+    def test_exit_holds_only_on_error(self):
+        with mock.patch.object(bw, "hold_for_inspection") as hold, \
+                mock.patch.object(bw, "forget"):
+            self._sess().__exit__(None, None, None)
+            hold.assert_not_called()
+            err = RuntimeError("Không thấy thanh trượt")
+            self._sess().__exit__(RuntimeError, err, None)
+            hold.assert_called_once()
+            self.assertEqual(hold.call_args.args[0], "w1")
+            self.assertIn("Không thấy thanh trượt", hold.call_args.args[1])
+            hold.side_effect = RuntimeError("boom")            # không che lỗi gốc
+            self._sess().__exit__(RuntimeError, err, None)
+
+
+class JobManagerFailurePopupTest(unittest.TestCase):
+    def test_failed_job_posts_popup(self):
+        from backend.video.job_manager import VideoJobManager
+        bw._reset_for_tests()
+        self.addCleanup(bw._reset_for_tests)
+        jm = VideoJobManager()
+
+        def boom(pid, cb):
+            raise RuntimeError("SunoUIChanged: Không thấy thanh trượt 'Variety'")
+        with mock.patch.object(bw, "raise_tool_window", lambda force=False: "skipped"):
+            jm.submit(77, "suno", boom)
+            jm._executor.shutdown(wait=True)
+        al = bw.list_alerts()
+        self.assertEqual(len(al), 1)
+        self.assertEqual((al[0]["kind"], al[0]["project_id"], al[0]["label"]), ("error", 77, "Suno"))
+        self.assertIn("Variety", al[0]["message"])
+
+    def test_failed_mix_posts_popup(self):
+        from backend.job_manager import JobManager
+        bw._reset_for_tests()
+        self.addCleanup(bw._reset_for_tests)
+        jm = JobManager()
+
+        def boom(mix_id, cb):
+            raise RuntimeError("ffmpeg lỗi")
+        with mock.patch.object(bw, "raise_tool_window", lambda force=False: "skipped"):
+            jm.submit(5, boom)
+            jm._executor.shutdown(wait=True)
+        al = bw.list_alerts()
+        self.assertEqual((len(al), al[0]["label"], al[0]["kind"]), (1, "Mix nhạc", "error"))
+        self.assertIn("Mix #5 đã dừng:\nffmpeg lỗi", al[0]["message"])

@@ -91,6 +91,7 @@ Script cài tự nhận chip (Apple/Intel) để chọn bản PyTorch phù hợp
 | [docs/INSTALL-macos.md](docs/INSTALL-macos.md) | Cài đặt trên Mac chip Apple & Intel, Gatekeeper, sự cố |
 | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | **Hướng dẫn sử dụng**: cấu hình lần đầu, quy trình Suno → Mix → Video → YouTube, hàng loạt |
 | [docs/video_overrides.example.json](docs/video_overrides.example.json) | Mẫu cấu hình nâng cao cho phần video |
+| [docs/production-principles.md](docs/production-principles.md) | **Nguyên tắc sản xuất**: số bài theo Duration, mix không lặp bài, đặt tên bài trước Create + `tracklist_youtube.txt` |
 | [docs/suno-prompt-standard.md](docs/suno-prompt-standard.md) | Chuẩn prompt Suno |
 | [docs/prompt-workflow.md](docs/prompt-workflow.md) | Luồng sinh prompt ảnh / clip |
 | [VIDEO_MODULE.md](VIDEO_MODULE.md) | Ghi chú kỹ thuật module video (API, selector) |

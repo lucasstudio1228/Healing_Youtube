@@ -153,6 +153,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
     e === "chatgpt" ? "🤖 Vẽ bằng ChatGPT" : e === "ai" ? "🎨 Vẽ bằng AI (API)" : "🔤 Chữ vẽ bằng font";
   const browserName: Record<string, string> = {
     "browser-flow": "Flow", "browser-gemini": "Gemini", "browser-chatgpt": "ChatGPT",
+    "browser-suno": "Suno",
   };
 
   const btn = "rounded-lg px-4 py-2.5 text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed";
@@ -173,6 +174,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
     "browser-flow": "Cửa sổ Flow đang mở",
     "browser-gemini": "Cửa sổ Gemini đang mở",
     "browser-chatgpt": "Cửa sổ ChatGPT đang mở",
+    "browser-suno": "Cửa sổ Suno đang mở",
     "clips-manual": "Chế độ thủ công — chờ bạn tạo clip trên Flow",
   };
 

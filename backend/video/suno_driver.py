@@ -714,20 +714,24 @@ class SunoDriver:
     SLIDERS = {"weirdness": "Weirdness", "style_influence": "Style Influence",
                "variety": "Variety"}
 
+    # LIVE 2026-12-08: Suno đổi sang Base UI — thanh là <input type=range> ẨN
+    # (clip-path, 10px, nằm trong núm kéo), có aria-label/aria-valuenow nhưng
+    # KHÔNG có role=slider/aria-valuemin/max (dùng min/max). Rãnh thật = phần tử
+    # cha đầu tiên đủ rộng → đo toạ độ trên đó.
     _JS_SLIDER_STATE = r"""(e) => {
-      const r = e.getBoundingClientRect();
+      let t = e;
+      while (t.parentElement && t.getBoundingClientRect().width < 40) t = t.parentElement;
+      const r = t.getBoundingClientRect();
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
       const top = (cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight)
           ? document.elementFromPoint(cx, cy) : null;
       return {x: r.left, y: r.top, w: r.width, h: r.height,
-              onTop: !!top && (top === e || e.contains(top) || top.contains(e)),
+              onTop: !!top && (top === t || t.contains(top) || top.contains(t)),
               popout: !!e.closest('.card-popout-boundary')};
     }"""
 
     def _slider_all(self, key: str) -> list:
-        sels = self.sel.get(f"slider_{key}") or [
-            f"[role=slider][aria-label='{self.SLIDERS[key]}']"]
-        for s in sels:
+        for s in self._slider_sels(key):
             try:
                 loc = self.page.locator(s)
                 n = loc.count()
@@ -737,11 +741,18 @@ class SunoDriver:
                 return [loc.nth(i) for i in range(n)]
         return []
 
+    def _slider_sels(self, key: str) -> list:
+        label = self.SLIDERS[key]
+        base = [f"[role=slider][aria-label='{label}']",
+                f"input[type=range][aria-label='{label}']"]
+        return list(dict.fromkeys(list(self.sel.get(f"slider_{key}") or []) + base))
+
     # Khoảng cách (số cấp cha) tới khối chứa thanh Weirdness: thanh của form More
     # Options nằm cùng khối (2–3 cấp); bản 'Variety' thứ hai ở chỗ khác → xa hơn.
     _JS_NEAR_WEIRDNESS = r"""(e) => { let a = e;
       for (let k = 0; k < 12 && a; k++) { a = a.parentElement;
-        if (a && a.querySelector("[role=slider][aria-label='Weirdness']")) return k; }
+        if (a && a.querySelector("[aria-label='Weirdness']:is([role=slider], input[type=range])"))
+          return k; }
       return 99; }"""
 
     def _slider(self, key: str):
@@ -750,8 +761,7 @@ class SunoDriver:
         cái nằm gần Weirdness nhất."""
         items = self._slider_all(key)
         if not items:
-            return query_first(self.page, self.sel.get(f"slider_{key}") or [
-                f"[role=slider][aria-label='{self.SLIDERS[key]}']"], timeout_ms=4000)
+            return query_first(self.page, self._slider_sels(key), timeout_ms=4000)
         if len(items) == 1:
             return items[0]
         best, best_d = items[0], 999
@@ -787,26 +797,33 @@ class SunoDriver:
             raise SunoUIChanged(f"Không thấy thanh trượt '{self.SLIDERS[key]}' trong "
                                 "More Options — giao diện Suno có thể đã đổi.")
         got = self._drag_slider(loc, value)
-        if got != max(self._attr_int(loc, "aria-valuemin", 0),
-                      min(self._attr_int(loc, "aria-valuemax", 100), int(value))):
+        lo, hi = self._slider_range(loc)
+        if got != max(lo, min(hi, int(value))):
             raise SunoUIChanged(f"Không đặt được '{self.SLIDERS[key]}' = {value} "
                                 f"(đang {got}).")
         return got
 
     @staticmethod
-    def _attr_int(loc, name: str, default: int) -> int:
+    def _attr_int(loc, name: str, default):
         try:
             return int(float(loc.get_attribute(name)))
         except Exception:
             return default
 
+    def _slider_range(self, loc) -> tuple[int, int]:
+        """(min, max): aria-valuemin/max (role=slider) hoặc min/max (input range)."""
+        lo = self._attr_int(loc, "aria-valuemin", None)
+        hi = self._attr_int(loc, "aria-valuemax", None)
+        if lo is None:
+            lo = self._attr_int(loc, "min", 0)
+        if hi is None:
+            hi = self._attr_int(loc, "max", 100)
+        return lo, hi
+
     def _drag_slider(self, loc, value: int) -> Optional[int]:
-        """Kéo 1 phần tử role=slider tới `value`; trả giá trị đọc lại."""
-        try:
-            lo = int(float(loc.get_attribute("aria-valuemin") or 0))
-            hi = int(float(loc.get_attribute("aria-valuemax") or 100))
-        except Exception:
-            lo, hi = 0, 100
+        """Kéo 1 thanh trượt (role=slider hoặc input range) tới `value`; trả giá
+        trị đọc lại."""
+        lo, hi = self._slider_range(loc)
         target = max(lo, min(hi, int(value)))
         if self._read_now(loc) == target:
             return target

@@ -8,7 +8,7 @@ import VideoOptionsFields, { DEFAULT_VIDEO_EFFECTS } from '../video/VideoOptions
 import ArrangementBpmFields, { findGenre, type ArrangementValue } from './ArrangementBpmFields';
 import NumberInput from '../common/NumberInput';
 import CreationSettingsFields, {
-  DEFAULT_CREATION_SETTINGS, toSunoSettings, type CreationSettings,
+  DEFAULT_CREATION_SETTINGS, toSunoSettings, tracksForDuration, type CreationSettings,
 } from './CreationSettingsFields';
 
 export type AutoRunMode = 'full' | 'audio';
@@ -169,7 +169,7 @@ export default function ProjectFormModal({
   const [theme, setTheme] = useState('');
   // Thông số Suno + Mix chọn ngay khi tạo (đơn lẫn lô) — lưu theo project.
   const [settings, setSettings] = useState<CreationSettings>(DEFAULT_CREATION_SETTINGS);
-  const tracksPerProject = settings.targetTracks;
+  const tracksPerProject = tracksForDuration(settings.mixDuration, settings.crossfade);
   const [confirmed, setConfirmed] = useState(false);
   // Kênh YouTube đăng nháp: '' = tự chọn theo nhạc cụ; id = kênh người dùng chọn
   // (kênh nào cũng nhận nhạc cụ / thể loại nào — không cần khớp ánh xạ).
@@ -567,7 +567,7 @@ export default function ProjectFormModal({
           onChange={setArr}
           instrument={instrument}
           musicStyle={musicStyle}
-          creates={Math.ceil(settings.targetTracks / 2)}
+          creates={createsPerProject}
           parts={['modes']}
           framed={false}
         />
@@ -601,7 +601,7 @@ export default function ProjectFormModal({
           onChange={setArr}
           instrument={instrument}
           musicStyle={musicStyle}
-          creates={Math.ceil(settings.targetTracks / 2)}
+          creates={createsPerProject}
           parts={['rotation']}
           framed={false}
         />
@@ -831,7 +831,7 @@ export default function ProjectFormModal({
                 credit — Max Mode luôn bật, 20 credit/lượt)
               </p>
               <p className="mt-1 text-xs text-amber-200/80">
-                {count} sản phẩm × {createsPerProject} lượt Create ({tracksPerProject} bài — mỗi
+                {count} sản phẩm × {createsPerProject} lượt Create (~{tracksPerProject} bài lẻ mới cho đủ {settings.mixDuration}' mix, không lặp bài — mỗi
                 lượt ra 2 bài, giữ cả 2; 2 bài cùng lượt không xếp cạnh nhau trong Mix). Bài
                 lỗi được thay bằng bài dư, hết bài dư mới Create bù. Nhạc tải dạng WAV qua Suno Studio
                 (Export → Download) — gói Premier dùng Studio không bị tính vào hạn mức 60 lượt

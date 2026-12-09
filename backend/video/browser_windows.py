@@ -20,6 +20,17 @@ gọi được từ luồng API (Playwright sync thì chỉ dùng được ở l
   attention(page, msg)    — có vấn đề cần người dùng (captcha, đăng nhập…) →
                             popup trên tool (+ bíp); cửa sổ ĐANG ẨN thì giữ ẩn
                             tới khi người dùng bấm «Hiện trình duyệt».
+
+2026-12-08 — «khi có lỗi không chạy tiếp được auto, hoặc hiện captcha/human
+check thì phải popup NHẢY VỀ TOOL và yêu cầu hiện trình duyệt để kiểm tra»:
+  raise_tool_window()     — kéo cửa sổ tool (pywebview «Mashup Music Tool» /
+                            tab «MeditationMixer») lên trước; post_alert gọi mỗi
+                            khi có popup MỚI.
+  hold_for_inspection()   — BrowserSession thoát vì LỖI → GIỮ trình duyệt mở
+                            (vẫn ẩn) + popup «Hiện trình duyệt / Đóng trình
+                            duyệt», chờ tới khi người dùng đóng (≤15 phút).
+  job_failed_alert()      — job dừng vì lỗi → popup + kéo tool lên (bỏ qua nếu
+                            đã có popup giữ trình duyệt của chính job đó).
 """
 from __future__ import annotations
 
@@ -40,6 +51,12 @@ _alerts: list[dict] = []
 _watcher: Optional[threading.Thread] = None
 _ALERT_DEDUPE_SEC = 60.0
 _MAX_ALERTS = 20
+HOLD_TIMEOUT_SEC = 15 * 60
+_TOOL_TITLES = ("Mashup Music Tool",)          # launcher.APP_NAME (pywebview)
+_TOOL_TITLE_PREFIXES = ("MeditationMixer",)    # start.bat → tab trình duyệt
+_TOOL_RAISE_MIN_GAP = 3.0
+_last_tool_raise = 0.0
+_job_local = threading.local()                 # luồng worker: cờ huỷ + đã giữ trình duyệt
 
 
 # ── Cài đặt «tự ẩn» ───────────────────────────────────────────────
@@ -192,15 +209,22 @@ def _hide_window(hwnd: int, saved: dict) -> None:
             r = wp.rcNormalPosition
             saved[hwnd] = {"rect": (r.left, r.top, r.right, r.bottom),
                            "maximized": wp.showCmd == 3 or bool(u.IsZoomed(hwnd))}
-    wp = _Placement.make()
-    if not u.GetWindowPlacement(hwnd, ctypes.byref(wp)):
-        return
     l, t, r, b = _offscreen_rect()
-    wp.flags = 0
-    wp.showCmd = 4                                   # SW_SHOWNOACTIVATE (bỏ phóng to)
-    wp.rcNormalPosition.left, wp.rcNormalPosition.top = l, t
-    wp.rcNormalPosition.right, wp.rcNormalPosition.bottom = r, b
-    u.SetWindowPlacement(hwnd, ctypes.byref(wp))
+    if u.IsZoomed(hwnd) or u.IsIconic(hwnd):
+        # Bỏ phóng to/thu nhỏ trước (SW_SHOWNOACTIVATE, tại vùng làm việc).
+        wp = _Placement.make()
+        if u.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+            wl, wt, wr, wb = _work_area()
+            wp.flags = 0
+            wp.showCmd = 4
+            (wp.rcNormalPosition.left, wp.rcNormalPosition.top,
+             wp.rcNormalPosition.right, wp.rcNormalPosition.bottom) = (wl, wt, wr, wb)
+            u.SetWindowPlacement(hwnd, ctypes.byref(wp))
+    # LIVE 2026-12-08: SetWindowPlacement với toạ độ NGOÀI màn hình bị Windows tự
+    # kéo về màn hình chính (tài liệu WINDOWPLACEMENT) → cửa sổ «đang ẩn» vẫn hiện
+    # đè lên tool. SetWindowPos thì giữ nguyên toạ độ.
+    u.SetWindowPos(hwnd, 0, l, t, r - l, b - t,
+                   0x0004 | 0x0010)                  # SWP_NOZORDER | SWP_NOACTIVATE
 
 
 def _show_window(hwnd: int, saved: dict, focus: bool) -> None:
@@ -220,6 +244,8 @@ def _show_window(hwnd: int, saved: dict, focus: bool) -> None:
     (wp.rcNormalPosition.left, wp.rcNormalPosition.top,
      wp.rcNormalPosition.right, wp.rcNormalPosition.bottom) = rect
     u.SetWindowPlacement(hwnd, ctypes.byref(wp))
+    if wp.showCmd == 3 and not u.IsZoomed(hwnd):
+        u.ShowWindow(hwnd, 3)                        # Chromium bỏ qua showCmd → phóng to bù
     if focus:
         try:
             from .window_focus import _force_foreground
@@ -388,25 +414,32 @@ def list_browsers() -> list[dict]:
 
 # ── Popup «cần bạn xử lý» ─────────────────────────────────────────
 def post_alert(label: str, message: str, browser_id: Optional[str] = None,
-               project_id: Optional[int] = None) -> dict:
+               project_id: Optional[int] = None, kind: str = "attention",
+               raise_tool: bool = True) -> dict:
     """Mỗi trình duyệt chỉ 1 popup: nhắc lại (Suno «vẫn đang chờ CAPTCHA…»)
-    thì THAY nội dung popup cũ thay vì xếp chồng. Cùng nội dung trong 60s → bỏ."""
+    thì THAY nội dung popup cũ thay vì xếp chồng. Cùng nội dung trong 60s → bỏ.
+    kind: "attention" (captcha/đăng nhập…) | "hold" (lỗi, đang giữ trình duyệt
+    chờ kiểm tra) | "error" (job dừng vì lỗi). Popup MỚI → kéo tool lên trước
+    (nhắc lại/cập nhật nội dung thì không, tránh giật cửa sổ liên tục)."""
     now = time.time()
     with _lock:
         for a in _alerts:
             if a["browser_id"] == browser_id and (
                     browser_id is not None
                     or (a["message"] == message and now - a["created_at"] < _ALERT_DEDUPE_SEC)):
-                if a["message"] != message:
-                    a.update(label=label, message=message, created_at=now)
+                if a["message"] != message or a.get("kind") != kind:
+                    a.update(label=label, message=message, created_at=now, kind=kind)
                     if project_id is not None:
                         a["project_id"] = project_id
                 return a
         a = {"id": uuid.uuid4().hex[:10], "label": label, "message": message,
-             "browser_id": browser_id, "project_id": project_id, "created_at": now}
+             "browser_id": browser_id, "project_id": project_id, "created_at": now,
+             "kind": kind}
         _alerts.append(a)
         del _alerts[:-_MAX_ALERTS]
-        return a
+    if raise_tool:
+        raise_tool_window()
+    return a
 
 
 def dismiss_alert(alert_id: str) -> bool:
@@ -461,12 +494,169 @@ def attention(page, message: str, label: str = "Trình duyệt",
     return how
 
 
+# ── Kéo cửa sổ TOOL lên trước ─────────────────────────────────────
+def _under_test() -> bool:
+    import os
+    if os.environ.get("MM_NO_TOOL_RAISE"):
+        return True
+    main = sys.modules.get("__main__")
+    spec = getattr(main, "__spec__", None)
+    return (getattr(main, "__package__", None) == "unittest"
+            or (getattr(spec, "name", "") or "").startswith("unittest"))
+
+
+def _tool_windows() -> list[int]:
+    """Cửa sổ top-level đang hiện của tool: pywebview (khớp ĐÚNG tiêu đề) trước,
+    rồi tab trình duyệt «MeditationMixer…» (bản chạy bằng start.bat)."""
+    if not _win():
+        return []
+    import ctypes
+    from ctypes import wintypes
+    u = _user32()
+    exact: list[int] = []
+    prefix: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _lp):
+        if u.IsWindowVisible(hwnd):
+            n = u.GetWindowTextLengthW(hwnd)
+            if n:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(hwnd, buf, n + 1)
+                title = buf.value.strip()
+                if title in _TOOL_TITLES:
+                    exact.append(hwnd)
+                elif title.startswith(_TOOL_TITLE_PREFIXES):
+                    prefix.append(hwnd)
+        return True
+
+    u.EnumWindows(cb, 0)
+    return exact + prefix
+
+
+def raise_tool_window(force: bool = False) -> str:
+    """Đưa cửa sổ tool lên trên cùng để người dùng thấy popup ngay. Chỉ thao tác
+    CỬA SỔ. Trả "foreground" | "flashed" (Windows chặn → nháy thanh tác vụ) |
+    "none" (không thấy cửa sổ tool) | "skipped". Không bao giờ ném lỗi."""
+    global _last_tool_raise
+    if not _win() or _under_test():
+        return "skipped"
+    now = time.time()
+    with _lock:
+        if not force and now - _last_tool_raise < _TOOL_RAISE_MIN_GAP:
+            return "skipped"
+        _last_tool_raise = now
+    try:
+        hwnds = _tool_windows()
+        if not hwnds:
+            return "none"
+        from .window_focus import _force_foreground
+        return "foreground" if _force_foreground(hwnds[0]) else "flashed"
+    except Exception:
+        return "none"
+
+
+# ── Lỗi làm dừng auto: giữ trình duyệt để kiểm tra ────────────────
+def begin_job(cancel_event=None) -> None:
+    """Job manager gọi ở đầu mỗi job (luồng worker dùng lại giữa các job)."""
+    _job_local.cancel = cancel_event
+    _job_local.held = False
+
+
+def _job_cancelled() -> bool:
+    ev = getattr(_job_local, "cancel", None)
+    if ev is not None and ev.is_set():
+        return True
+    try:
+        from .browser_base import check_cancel
+        check_cancel()
+    except BaseException:                # OperationCancelled
+        return True
+    return False
+
+
+def hold_for_inspection(entry_id: Optional[str], message: str,
+                        label: Optional[str] = None,
+                        project_id: Optional[int] = None,
+                        timeout: float = HOLD_TIMEOUT_SEC,
+                        poll: float = 0.5) -> str:
+    """Job sắp đóng trình duyệt vì LỖI → GIỮ nó mở (vẫn ẩn nếu đang ẩn), popup
+    «Hiện trình duyệt / Đóng trình duyệt» + kéo tool lên, chờ tới khi: người
+    dùng đóng popup ("dismissed") / tự đóng cửa sổ trình duyệt ("closed") / bấm
+    Huỷ job ("cancelled") / hết `timeout` ("timeout" — popup được giữ lại để
+    người dùng về thấy lỗi). "skipped" nếu trình duyệt không còn. Gọi ở luồng
+    worker; không ném lỗi."""
+    with _lock:
+        e = _entries.get(entry_id) if entry_id else None
+        pid = e["pid"] if e else 0
+        if e and project_id is None:
+            project_id = e.get("project_id")
+        lab = label or (e["label"] if e else "Trình duyệt")
+    if not e or not _pid_alive(pid):
+        return "skipped"
+    a = post_alert(lab, message, entry_id, project_id, kind="hold", raise_tool=False)
+    _job_local.held = True
+    raise_tool_window(force=True)
+    try:
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONHAND)
+    except Exception:
+        pass
+    deadline = time.time() + max(0.0, timeout)
+    while True:
+        with _lock:
+            alive = any(x["id"] == a["id"] for x in _alerts)
+        if not alive:
+            return "dismissed"
+        if not _pid_alive(pid):
+            dismiss_alert(a["id"])
+            return "closed"
+        if _job_cancelled():
+            dismiss_alert(a["id"])
+            return "cancelled"
+        if time.time() >= deadline:
+            with _lock:
+                a["kind"] = "error"
+                a["message"] += "\n\n(Hết thời gian giữ — tool đã đóng trình duyệt.)"
+            return "timeout"
+        time.sleep(poll)
+
+
+def job_failed_alert(project_id: Optional[int], label: str, message: str) -> Optional[dict]:
+    """Job dừng vì lỗi → popup + kéo tool lên. Bỏ qua nếu job này vừa giữ trình
+    duyệt (đã có popup lỗi riêng). Gắn kèm trình duyệt CÒN MỞ của project (nếu
+    có) để nút «Hiện trình duyệt» dùng được."""
+    if getattr(_job_local, "held", False):
+        _job_local.held = False
+        return None
+    bid = None
+    with _lock:
+        for e in sorted(_entries.values(), key=lambda e: -e["opened_at"]):
+            if project_id is not None and e.get("project_id") == project_id:
+                bid = e["id"]
+                break
+    try:
+        a = post_alert(label, message, bid, project_id, kind="error")
+    except Exception:
+        return None
+    try:
+        import winsound
+        winsound.MessageBeep(winsound.MB_ICONHAND)
+    except Exception:
+        pass
+    return a
+
+
 def _reset_for_tests() -> None:
+    global _last_tool_raise
     with _lock:
         _entries.clear()
         _alerts.clear()
+        _last_tool_raise = 0.0
+    begin_job(None)
 
 
 __all__ = ["auto_hide", "set_auto_hide", "track", "register_pid", "hide", "show",
            "set_all", "list_browsers", "post_alert", "dismiss_alert", "list_alerts",
-           "attention", "forget", "forget_pid", "prune"]
+           "attention", "forget", "forget_pid", "prune", "raise_tool_window",
+           "begin_job", "hold_for_inspection", "job_failed_alert"]

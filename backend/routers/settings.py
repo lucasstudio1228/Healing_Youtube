@@ -323,6 +323,60 @@ def close_chatgpt_window():
     return {"status": "closing", **_chatgpt_window()}
 
 
+# ── Suno — mở trình duyệt để kiểm tra đăng nhập + selector (2026-12-08) ──
+# Dùng chung job video id 0 với cửa sổ ChatGPT (worker video duy nhất → không
+# tranh profile Suno với batch đang chạy). Tool KHÔNG nhập mật khẩu, KHÔNG bấm
+# CAPTCHA, KHÔNG Create/tải → không tốn credit; chỉ đọc trạng thái đăng nhập và
+# kiểm/tự sửa selector giao diện (suno_selfcheck.run_login_and_check).
+SUNO_WINDOW_KIND = "browser-suno"
+
+
+def _suno_window() -> dict:
+    from backend.video import suno_selfcheck
+    from backend.video.job_manager import video_job_manager
+    job = video_job_manager.get(CHATGPT_JOB_ID)
+    mine = bool(job and job.kind == SUNO_WINDOW_KIND)
+    check = suno_selfcheck.get_last_check(CHATGPT_JOB_ID) or None
+    return {"open": bool(mine and job.status in ("pending", "running", "paused")),
+            "status": job.status if mine else None,
+            "message": (job.message if mine else "") or "",
+            "error": (job.error if mine else None),
+            "logged_in": (check or {}).get("logged_in"),
+            "summary": (check or {}).get("summary"),
+            "checked_at": (check or {}).get("checked_at")}
+
+
+@router.get("/suno-browser")
+def suno_window_status():
+    """Cửa sổ Suno có đang mở không + kết quả kiểm tra selector gần nhất."""
+    return _suno_window()
+
+
+@router.post("/suno-browser/open")
+def open_suno_window():
+    """Mở suno.com/create bằng profile Suno của tool để bạn kiểm tra/đăng nhập."""
+    from backend.video import suno_selfcheck
+    from backend.video.job_manager import video_job_manager
+    if video_job_manager.is_busy():
+        raise HTTPException(409, "Đang có tác vụ video/Suno chạy (hoặc cửa sổ trình duyệt "
+                                 "đang mở) — đợi xong rồi mở Suno, tránh 2 cửa sổ tranh 1 "
+                                 "profile.")
+    video_job_manager.submit(CHATGPT_JOB_ID, SUNO_WINDOW_KIND,
+                             suno_selfcheck.run_login_and_check,
+                             queued_message="Đang mở trình duyệt Suno…")
+    return {"status": "opening", **_suno_window()}
+
+
+@router.post("/suno-browser/close")
+def close_suno_window():
+    from backend.video.job_manager import video_job_manager
+    job = video_job_manager.get(CHATGPT_JOB_ID)
+    if (not job or job.kind != SUNO_WINDOW_KIND
+            or not video_job_manager.cancel(CHATGPT_JOB_ID)):
+        raise HTTPException(409, "Cửa sổ Suno không mở.")
+    return {"status": "closing", **_suno_window()}
+
+
 # ── Hộp thoại chọn thư mục của Windows (ô «Scan folder») ─────────────
 # Trình duyệt/WebView không cho biết ĐƯỜNG DẪN thật của thư mục được chọn hoặc
 # kéo thả, mà Scan cần đường dẫn trên máy (quét tại chỗ, không chép WAV) →

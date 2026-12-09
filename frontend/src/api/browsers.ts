@@ -18,6 +18,9 @@ export interface BrowserAlert {
   created_at: number;
   browser_open: boolean;
   browser_hidden: boolean;
+  /** attention = captcha/đăng nhập… · hold = lỗi, đang GIỮ trình duyệt chờ
+   *  kiểm tra (đóng popup = đóng trình duyệt) · error = job dừng vì lỗi. */
+  kind?: 'attention' | 'hold' | 'error';
 }
 
 export interface BrowsersState {

@@ -36,6 +36,7 @@ _VIDEO_KIND = {
     "thumbnail": ("Tạo thumbnail (ChatGPT / AI / font)", "video"),
     "browser-chatgpt": ("Cửa sổ ChatGPT — tự đăng nhập", "video"),
     "browser-gemini": ("Cửa sổ Gemini (profile của tool)", "video"),
+    "browser-suno": ("Cửa sổ Suno — kiểm tra đăng nhập / selector", "suno"),
     "browser-flow": ("Cửa sổ Flow (profile của tool)", "video"),
     "images": ("Tạo ảnh", "video"),
     "clips": ("Tạo clip", "video"),

@@ -69,6 +69,9 @@ export const useSunoStart = (pid: number) =>
 /** /resume: tiếp tục batch đang dở — không tạo lại/tải lại/import lại phần đã xong. */
 export const useSunoResume = (pid: number) => useSunoPost(pid, "resume");
 
+/** /accept-partial: dùng các WAV ĐÃ hợp lệ (thiếu so với target) → import + Mix tiếp. 0 credit. */
+export const useSunoAcceptPartial = (pid: number) => useSunoPost(pid, "accept-partial");
+
 /** /pause: dừng ở checkpoint gần nhất, giữ state để resume. */
 export const useSunoPause = (pid: number) => useSunoPost(pid, "pause");
 
