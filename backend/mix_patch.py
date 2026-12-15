@@ -248,6 +248,18 @@ def replace_final_audio(project_id: int, progress_cb: Callable,
         progress_cb("final.mp4 không được dựng từ bản mix vừa vá (độ dài khác) — "
                     "bỏ qua thay nhạc. Hãy ghép lại video nếu cần.", 100)
         return {"skipped": True}
+    # 2026-12-10: bản vá KHÔNG cắt bài cuối → độ dài có thể khác video cũ.
+    # Lệch > SYNC_TOLERANCE_SEC → ghép lại video theo đúng độ dài nhạc mới
+    # (thay nhạc kiểu -c:v copy + -shortest sẽ cắt cụt bài cuối).
+    new_len = probe_or(Path(audio_path))
+    if new_len and abs(new_len - probe_or(final, new_len)) > SYNC_TOLERANCE_SEC:
+        from backend.video import service
+        progress_cb(f"Bản mix đã vá dài {new_len / 60:.1f} phút (khác video cũ) — "
+                    "ghép lại video để phát HẾT bài cuối…", 5)
+        result = service.step_assemble(project_id, progress_cb, audio_path, None,
+                                       project_name)
+        return {"output": str(final), "reassembled": True,
+                **(result if isinstance(result, dict) else {})}
     tmp = final.with_name("_final_patched.mp4")
     # Lần trước đã render xong nhưng không thay được (final.mp4 bị khoá) →
     # dùng lại, chỉ cần đổi tên (khỏi ghép lại ~2 phút).

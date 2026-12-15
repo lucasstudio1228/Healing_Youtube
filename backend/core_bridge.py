@@ -369,6 +369,21 @@ def sibling_groups(db_path: str, paths: list[str]) -> dict[str, str]:
     return {k: g for k, g in out.items() if sizes[g] >= 2}
 
 
+def _carry_titles(seq: list[str], timestamps: list[dict]) -> None:
+    """Vá mix giữ tên đoạn → bài THAY nhận đúng tên đó trong sidecar
+    suno_tracks/track_titles.json (mix mới sau này vẫn dùng tên đã đặt)."""
+    try:
+        from backend.video import track_titles
+        for p, ts in zip(seq, timestamps):
+            pp = Path(p)
+            if pp.parent.name != "suno_tracks" or not ts.get("name"):
+                continue
+            if pp.name not in track_titles.read_sidecar(pp.parent):
+                track_titles.assign(pp.parent, {pp.name: ts["name"]})
+    except Exception as e:      # noqa: BLE001
+        print(f"  ⚠️  Không ghi được tên bài thay: {e}")
+
+
 def _write_youtube_tracklist(playlist, timestamps, output_dir: str) -> None:
     """tracklist_youtube.txt («mm:ss Tên bài») trong thư mục mix + thư mục
     project (cạnh suno_tracks/) để dán khi upload YouTube. Lỗi không chặn mix."""
@@ -518,8 +533,10 @@ def run_patch_mix_job(
     bài đã được thay (sequence đã trỏ sang file mới). KHÔNG shuffle lại, KHÔNG
     đặt tên lại ⇒ mọi đoạn trước lần xuất hiện đầu tiên của bài thay giống hệt
     bản cũ; đoạn sau chỉ dịch đi đúng phần chênh độ dài.
-    Cắt cứng tại target_seconds (= độ dài bản cũ, có fade-out) để video đã dựng
-    vẫn khớp — chỉ cần thay track âm thanh trong final.mp4.
+    2026-12-10: KHÔNG cắt cứng nữa — bài cuối luôn phát TRỌN VẸN (mọi thời
+    lượng; bản vá có thể dài/ngắn hơn bản cũ vài chục giây). `target_seconds`
+    giữ trong chữ ký cho tương thích, không dùng để cắt. Video đã dựng từ bản
+    cũ: mix_patch.replace_final_audio tự ghép lại video khi độ dài lệch.
     """
     os.makedirs(output_dir, exist_ok=True)
     progress_cb(1, "Loading tracks", 5.0)
@@ -555,13 +572,12 @@ def run_patch_mix_job(
         crossfade_sec=crossfade_seconds,
         target_sr=sample_rate,
         bit_depth=bit_depth,
-        target_seconds=target_seconds,
-        hard_cut=True,
-        progress_callback=render_progress,
+        progress_callback=render_progress,      # KHÔNG hard_cut: hết bài cuối
         preloaded_audio=preloaded,
     )
     for i, ts in enumerate(timestamps):
         ts["name"] = names[i] if i < len(names) and names[i] else f"Track {i + 1}"
+    _carry_titles(seq, timestamps)
 
     progress_cb(6, "Writing metadata", 92.0)
     info = sf.info(output_wav)

@@ -625,7 +625,8 @@ def _companion_mode(idea: str) -> str:
     if isinstance(styles, (list, tuple)):
         styles = " ".join(str(x) for x in styles)
     probe = " ".join(str(x) for x in (ctx.get("purpose"), styles) if x)
-    return "pet" if music_spec.find_genre(probe)["key"] == "lofi" else "auto"
+    # Study / Focus (2026-12-15, tách khỏi lofi) cũng là phòng học → thú cưng thật.
+    return "pet" if music_spec.find_genre(probe)["key"] in ("lofi", "focus") else "auto"
 
 
 def _companion_rule(mode: str) -> str:

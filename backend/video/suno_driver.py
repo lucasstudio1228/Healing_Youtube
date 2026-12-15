@@ -85,13 +85,41 @@ _UUID_RE = re.compile(
 
 
 _JS_DURATION_STATE = r"""() => {
-  const s = [...document.querySelectorAll('span')].find(e => e.textContent.trim() === 'Duration');
-  if (!s) return null;
-  const row = s.parentElement.parentElement;
-  if (row.querySelector('[role=slider]')) return 'custom';
-  const auto = [...row.querySelectorAll('button')].find(b => b.innerText.trim() === 'Auto');
-  if (!auto) return null;
-  return auto.getAttribute('data-selected') === 'true' ? 'auto' : 'custom';
+  // 2026-12-14: nhãn không còn chắc là <span> thuần; nút Auto có thể là
+  // button/radio/tab với data-selected | aria-checked | aria-pressed | data-checked.
+  const own = e => [...e.childNodes].filter(n => n.nodeType === 3)
+      .map(n => n.textContent).join('').replace(/\s+/g, ' ').trim();
+  const txt = e => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim();
+  const sel = b => {
+    // LIVE 2026-12-14: <label><input type=radio value=auto checked class=sr-only>…Auto</label>
+    const inp = b.matches('input') ? b : b.querySelector('input[type=radio],input[type=checkbox]');
+    if (inp) return !!inp.checked;
+    for (const a of ['data-selected', 'aria-checked', 'aria-pressed', 'aria-selected']) {
+      const v = b.getAttribute(a); if (v !== null) return /^(true|on|checked|active)$/i.test(v);
+    }
+    if (b.hasAttribute('data-checked')) return true;
+    const ds = b.getAttribute('data-state'); if (ds !== null) return /^(checked|on|active)$/i.test(ds);
+    return null;
+  };
+  const labels = [...document.querySelectorAll('span,div,p,label,h3,h4')]
+      .filter(e => own(e) === 'Duration' || (!e.children.length && txt(e) === 'Duration'));
+  // KHÔNG suy «custom» từ thanh trượt: Style Influence/Weirdness (input range ẩn
+  // từ 2026-12-08) nằm sát hàng Duration → báo nhầm Custom, tải lại vòng vòng
+  // (lô #93 17:54). Chỉ tin trạng thái của chính nút Auto; leo lên khối chứa
+  // hàng KHÁC thì dừng (đừng vớ nút của hàng khác).
+  const other = /Weirdness|Style Influence|Max Mode|Exclude/;
+  for (const l of labels) {
+    let row = l;
+    for (let i = 0; i < 4 && row; i++) {
+      row = row.parentElement;
+      if (!row || other.test(txt(row))) break;
+      const auto = row.querySelector('input[type=radio][value=auto]')
+          || [...row.querySelectorAll('button,label,[role=radio],[role=tab]')]
+              .find(b => txt(b) === 'Auto');
+      if (auto) { const v = sel(auto); return v === null ? null : (v ? 'auto' : 'custom'); }
+    }
+  }
+  return null;
 }"""
 
 
@@ -375,18 +403,85 @@ class SunoDriver:
             return None
 
     # ── cấu hình form (an toàn cho DRY-RUN) ──────────────────────
+    # Tab Advanced (LIVE 2026-12-15: <button role=tab aria-selected=true
+    # data-active> của Base UI). Suno NHỚ tab đã chọn → thường đã ở Advanced;
+    # bấm lại vô ích và từng treo 30 s (click bị phần tử khác che) → lỗi cả lô.
+    # Nên đọc aria-selected TRƯỚC, chỉ bấm khi chưa chọn; ghi lại phần tử che
+    # (elementFromPoint) để chẩn đoán.
+    _JS_ADV_TAB = r"""() => {
+      document.querySelectorAll('[data-tool-adv]').forEach(e => e.removeAttribute('data-tool-adv'));
+      const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const tabs = [...document.querySelectorAll('[role=tab]')]
+        .filter(t => /^\s*Advanced\s*$/i.test(t.textContent || ''));
+      if (!tabs.length) return {found: false};
+      const t = tabs.find(vis) || tabs[0];
+      t.setAttribute('data-tool-adv', '1');
+      const r = t.getBoundingClientRect();
+      let blocker = null;
+      if (r.width > 0 && r.height > 0) {
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (top && top !== t && !t.contains(top) && !top.contains(t)) {
+          blocker = [top.tagName.toLowerCase(), top.id ? '#' + top.id : '',
+                     top.getAttribute('role') ? '[role=' + top.getAttribute('role') + ']' : '',
+                     ' .' + String(top.className || '').slice(0, 80),
+                     ' «' + (top.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 80) + '»'].join('');
+        }
+      }
+      return {found: true, selected: t.getAttribute('aria-selected') === 'true'
+                || t.hasAttribute('data-selected'), blocker};
+    }"""
+
+    def _adv_tab_state(self) -> Optional[dict]:
+        try:
+            return self.page.evaluate(self._JS_ADV_TAB)
+        except Exception:       # noqa: BLE001
+            return None
+
     def select_advanced_mode(self) -> None:
+        st = self._adv_tab_state()
+        if st and st.get("found"):
+            if st.get("blocker"):
+                self._log(f"Tab Advanced đang bị che bởi: {st['blocker']}")
+            if st.get("selected"):
+                self._log("Đã ở chế độ Advanced (không cần bấm).")
+                return
+            loc = self.page.locator("[data-tool-adv='1']").first
+            if st.get("blocker"):
+                try:
+                    self.page.keyboard.press("Escape")
+                    self._wait(400)
+                except Exception:       # noqa: BLE001
+                    pass
+            err = None
+            try:
+                loc.click(timeout=8000)
+            except Exception as e:      # noqa: BLE001
+                err = e
+                try:
+                    loc.evaluate("e => e.click()")
+                except Exception:       # noqa: BLE001
+                    pass
+            self._wait(500)
+            st2 = self._adv_tab_state()
+            if st2 and st2.get("selected"):
+                self._log("Đã chọn chế độ Advanced.")
+                return
+            self.dump_ui_diag("Advanced")
+            raise SunoUIChanged(
+                "Không chọn được tab Advanced"
+                + (f" (bị che bởi {st2.get('blocker')})" if st2 and st2.get("blocker") else "")
+                + (f": {str(err).splitlines()[0][:200]}" if err else "."))
+        # Không thấy [role=tab] Advanced → selector cũ / giả định đã ở Advanced.
         loc = self._find("mode_advanced_tab", timeout_ms=8000, required=False)
         if loc is None:
-            # Advanced có thể đã là tab mặc định; chỉ cảnh báo, không chặn cứng.
             self._log("Không thấy tab 'Advanced' rõ ràng — giả định đã ở Advanced.")
             return
         try:
-            loc.click()
+            loc.click(timeout=8000)
             self._wait(400)
             self._log("Đã chọn chế độ Advanced.")
         except Exception as e:
-            raise SunoUIChanged(f"Không bấm được tab Advanced: {e}") from e
+            raise SunoUIChanged(f"Không bấm được tab Advanced: {str(e).splitlines()[0][:200]}") from e
 
     # Nút model = nút có aria-haspopup (LIVE 2026-10-12: 'dialog'; trước đó
     # 'menu') nằm CÙNG HÀNG, ngay bên phải pill «Credits remaining». Định vị
@@ -497,22 +592,53 @@ class SunoDriver:
         finally:
             self._close_menu()
 
-    def select_model(self, preferred: str = "v6",
+    # «latest» = model chính MỚI NHẤT trong ALL MODELS (tên dòng đầu đúng dạng
+    # vN[.M], bỏ -wild/-mini/custom). 2026-12-15 Suno ra v6.1 (Pro) → người dùng
+    # yêu cầu dùng model mới nhất; giá trị mặc định cũ 'v6' (lưu sẵn trong mọi
+    # project) cũng hiểu là «latest» để tự lên đời khi Suno ra bản mới.
+    LATEST_ALIASES = ("", "latest", "newest", "auto", "v6")
+
+    @staticmethod
+    def _norm_model(name: str) -> str:
+        t = re.sub(r"\s+", " ", (name or "").strip().lower())
+        return re.sub(r"\s+pro$", "", t)       # «v6.1 Pro» → «v6.1»
+
+    @staticmethod
+    def _version_key(name: str):
+        m = re.fullmatch(r"v(\d+(?:\.\d+)*)", (name or "").strip().lower())
+        return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+    @classmethod
+    def _latest_name(cls, names: list) -> str:
+        vs = [(cls._version_key(n), n) for n in names]
+        vs = [v for v in vs if v[0] is not None]
+        return max(vs)[1] if vs else ""
+
+    def select_model(self, preferred: str = "latest",
                      allow_fallback: bool = False) -> str:
-        """Đảm bảo model đang chọn là `preferred` ('v6', 'v6-wild', hoặc tên
-        custom model như 'Bamboo Flute v1'). Trả về tên model cuối cùng.
-        allow_fallback=False + không chọn được preferred → raise (không chấp
-        nhận model khác)."""
-        want = (preferred or "v6").strip().lower()
+        """Đảm bảo model đang chọn là `preferred` ('latest' = bản chính mới nhất,
+        'v6.1', 'v6-wild', hoặc tên custom model như 'Bamboo Flute v1'). Trả về
+        tên model cuối cùng. allow_fallback=False + không chọn được preferred →
+        raise (không chấp nhận model khác)."""
+        want = self._norm_model(preferred)
+        latest = want in self.LATEST_ALIASES
         current = ""
         if self._open_model_menu():
             items = self._model_items()
             current = next((n for n, on, _ in items if on), "")
-            if current.lower() == want:
+            if latest:
+                want = self._norm_model(self._latest_name([n for n, _, _ in items]))
+                if not want:
+                    self._close_menu()
+                    raise SunoUIChanged(
+                        f"Không thấy model chính vN trong hộp model (có: "
+                        f"{[n for n, _, _ in items]}).")
+                self._log(f"Model mới nhất trên Suno: {want!r}.")
+            if self._norm_model(current) == want:
                 self._close_menu()
                 self._log(f"Model đã đúng: {current!r}")
                 return current
-            target = next((it for n, _, it in items if n.lower() == want), None)
+            target = next((it for n, _, it in items if self._norm_model(n) == want), None)
             if target is None:
                 self._close_menu()
                 self._log(f"Menu model không có {preferred!r} (có: "
@@ -525,15 +651,15 @@ class SunoDriver:
                     self._log(f"Chọn model gặp lỗi: {e}")
                     self._close_menu()
                 current = self.current_model()
-                if current.lower() == want:
+                if self._norm_model(current) == want:
                     self._log(f"Đã chọn model {current!r}.")
                     return current
         else:
             # Dự phòng kiểu cũ: đọc chữ trên nút (chỉ đúng với họ v6).
             current = self._current_model_text()
             t = current.lower()
-            if (want == "v6" and "v6" in t and "mini" not in t and "wild" not in t) \
-                    or (want != "v6" and want in t):
+            if (latest and re.search(r"\bv\d", t) and "mini" not in t and "wild" not in t) \
+                    or (not latest and want in t):
                 self._log(f"Model đã đúng: {current!r}")
                 return current
         if allow_fallback:
@@ -581,16 +707,39 @@ class SunoDriver:
         except Exception as e:
             raise SunoUIChanged(f"Không điền được Styles: {e}") from e
 
+    # Khung More Options thu gọn: Suno gắn aria-hidden + inert cho phần thân (LIVE
+    # 2026-12-14). Suno giờ NHỚ trạng thái mở/đóng → bấm mù tiêu đề = ĐÓNG khung
+    # đang mở (lô #93: mất hàng Duration + Max Mode). Đọc trạng thái trước.
+    _JS_MORE_OPEN = r"""() => {
+      const inp = document.querySelector('input[placeholder="Exclude styles"]');
+      if (!inp) return null;
+      if (inp.closest('[inert],[aria-hidden="true"]')) return false;
+      const r = inp.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }"""
+
+    def more_options_open(self) -> Optional[bool]:
+        try:
+            return self.page.evaluate(self._JS_MORE_OPEN)
+        except Exception:
+            return None
+
     def open_more_options(self) -> None:
+        if self.more_options_open() is True:
+            return
         loc = self._find("more_options", timeout_ms=5000, required=False)
         if loc is None:
             self._log("Không thấy 'More Options' — có thể đã mở sẵn.")
             return
-        try:
-            loc.click()
-            self._wait(400)
-        except Exception:
-            pass
+        for _ in range(2):
+            try:
+                loc.click()
+                self._wait(600)
+            except Exception:
+                pass
+            if self.more_options_open() is not False:
+                return
+        self._log("More Options vẫn thu gọn sau khi bấm.")
 
     def fill_exclusions(self, exclusions: str) -> None:
         loc = self._find("exclude_styles", timeout_ms=6000, required=False)
@@ -631,6 +780,9 @@ class SunoDriver:
                 self._log("Duration: Auto.")
                 return
             if state is None:
+                if attempt == 0 and not getattr(self, "_duration_diag_done", False):
+                    self._duration_diag_done = True
+                    self.dump_ui_diag("Duration")
                 self._log("Không thấy hàng Duration — bỏ qua (Suno mặc định Auto).")
                 return
             if attempt == 0:
@@ -638,39 +790,131 @@ class SunoDriver:
                 self.open_create_page()
                 self.select_advanced_mode()
                 self.open_more_options()
-        raise SunoUIChanged("Duration vẫn Custom sau khi tải lại /create — "
-                            "hãy chuyển về Auto bằng tay rồi chạy tiếp.")
+        # Tool KHÔNG bao giờ bấm Custom và /create mới luôn về Auto → vẫn «Custom»
+        # sau khi tải lại gần như chắc là dò nhầm giao diện mới. Lưu chẩn đoán
+        # và chạy tiếp thay vì chặn cả lô (2026-12-14 lô #93).
+        self.dump_ui_diag("Duration")
+        self._log("CẢNH BÁO: vẫn đọc Duration = Custom sau khi tải lại /create — "
+                  "trang mới luôn Auto nên coi là dò nhầm; đã lưu chẩn đoán vào "
+                  "data/_suno_inspect, chạy tiếp.")
 
     # Max Mode (More Options; LIVE 2026-10-08): hàng <span>Max Mode</span> + 2 nút
     # Off/On mang data-selected="true|false"; tải lại /create → về Off. Selector
     # chung "button:has-text('On')" cũ khớp nhầm (tab "Songs", hàng Personalize…)
     # → chỉ bấm nút trong ĐÚNG hàng Max Mode (chuột thật) rồi đọc lại trạng thái.
+    # 2026-12-14 Suno đổi giao diện (lô #93 «Không thấy hàng 'Max Mode'», hàng
+    # Duration cũng mất) → dò RỘNG: nhãn có thể có icon con / không phải <span>;
+    # điều khiển có thể là cặp Off/On, công tắc role=switch / checkbox ẩn (Base
+    # UI: data-checked|data-unchecked) hoặc chính nút «Max Mode» aria-pressed.
     _JS_TOGGLE_ROW = r"""([label, want]) => {
       const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-      const txt = b => (b.innerText || b.textContent || '').trim();
+      const txt = b => (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+      const own = e => [...e.childNodes].filter(n => n.nodeType === 3)
+          .map(n => n.textContent).join('').replace(/\s+/g, ' ').trim();
       const state = b => {
-        const a = b.getAttribute('data-selected') ?? b.getAttribute('aria-pressed')
-              ?? b.getAttribute('aria-checked') ?? b.getAttribute('data-state');
-        if (a !== null) return /^(true|on|checked|active)$/i.test(a);
+        if (b.matches('label')) {
+          const inp = b.querySelector('input[type=radio],input[type=checkbox]');
+          if (inp) return !!inp.checked;
+        }
+        for (const a of ['data-selected', 'aria-pressed', 'aria-checked', 'aria-selected']) {
+          const v = b.getAttribute(a);
+          if (v !== null) return /^(true|on|checked|active|mixed)$/i.test(v);
+        }
+        if (b.hasAttribute('data-checked')) return true;
+        if (b.hasAttribute('data-unchecked')) return false;
+        const ds = b.getAttribute('data-state');
+        if (ds !== null) return /^(checked|on|active)$/i.test(ds);
+        if (b.matches('input')) return !!b.checked;
         return /variant-standard/.test(String(b.className));
       };
+      const lab = label.toLowerCase();
       document.querySelectorAll('[data-tool-toggle]').forEach(e => e.removeAttribute('data-tool-toggle'));
-      for (const l of document.querySelectorAll('span,div,p,label')) {
-        if (l.children.length || txt(l) !== label || !vis(l)) continue;
+      const labels = [...document.querySelectorAll('span,div,p,label,h3,h4,button')]
+          .filter(l => vis(l) && (own(l).toLowerCase() === lab
+                                  || (!l.children.length && txt(l).toLowerCase() === lab)));
+      for (const l of labels) {
+        // Chính nút mang nhãn là nút bật/tắt (aria-pressed/role=switch…)
+        const self = l.closest('button,[role=switch]');
+        if (self && (self.matches('[role=switch]') || self.hasAttribute('aria-pressed')
+                     || self.hasAttribute('aria-checked'))) {
+          const st = state(self);
+          self.setAttribute('data-tool-toggle', '1');
+          return {on: st, off: !st, kind: 'button'};
+        }
         let row = l;
-        for (let i = 0; i < 4 && row; i++) {
+        for (let i = 0; i < 5 && row; i++) {
           row = row.parentElement;
           if (!row) break;
-          const btns = [...row.querySelectorAll('button')].filter(vis);
-          const off = btns.find(b => txt(b) === 'Off'), on = btns.find(b => txt(b) === 'On');
+          const btns = [...row.querySelectorAll('button,label,[role=radio],[role=tab]')].filter(vis);
+          const off = btns.find(b => /^off$/i.test(txt(b))), on = btns.find(b => /^on$/i.test(txt(b)));
           if (off && on) {
             (want ? on : off).setAttribute('data-tool-toggle', '1');
-            return {on: state(on), off: state(off)};
+            return {on: state(on), off: state(off), kind: 'pair'};
           }
+          const sws = [...row.querySelectorAll(
+              "[role=switch],input[type=checkbox],[data-checked],[data-unchecked]")]
+              .filter(e => vis(e) || e.matches('input'));
+          // Gom input ẩn + nút gốc của CÙNG một công tắc (Base UI) về 1 phần tử
+          const roots = [...new Set(sws.map(e => e.matches('input')
+              ? (e.closest('[role=switch],label') || e.parentElement) : e))];
+          if (roots.length === 1) {
+            const r = roots[0];
+            const probe = r.matches('[role=switch],[data-checked],[data-unchecked]') ? r
+                : (r.querySelector('input[type=checkbox]') || r);
+            const st = state(probe);
+            (vis(r) ? r : (r.parentElement || r)).setAttribute('data-tool-toggle', '1');
+            return {on: st, off: !st, kind: 'switch'};
+          }
+          if (roots.length > 1) break;      // vượt quá hàng của nhãn này
         }
       }
       return null;
     }"""
+
+    # Chẩn đoán khi không nhận ra hàng: lưu HTML quanh nhãn (hoặc cả khung More
+    # Options quanh thanh Weirdness) + ảnh chụp vào data/_suno_inspect.
+    _JS_DIAG = r"""(label) => {
+      const lab = label.toLowerCase();
+      const hits = [...document.querySelectorAll('body *')].filter(e =>
+          [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.toLowerCase().includes(lab)));
+      const out = {label, hits: hits.length, html: []};
+      for (const h of hits.slice(0, 3)) {
+        let a = h;
+        for (let i = 0; i < 3 && a.parentElement; i++) a = a.parentElement;
+        out.html.push(a.outerHTML.slice(0, 40000));
+      }
+      if (!hits.length) {
+        const w = [...document.querySelectorAll('body *')].find(e =>
+            [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim() === 'Weirdness'));
+        let a = w;
+        for (let i = 0; a && i < 8 && a.parentElement; i++) a = a.parentElement;
+        if (a) out.html.push(a.outerHTML.slice(0, 30000));
+      }
+      return out;
+    }"""
+
+    def dump_ui_diag(self, label: str) -> Optional[str]:
+        """Ghi HTML + ảnh chụp để sửa selector lần sau. Không bao giờ ném lỗi."""
+        try:
+            d = config._ROOT / "data" / "_suno_inspect"
+            d.mkdir(parents=True, exist_ok=True)
+            tag = re.sub(r"\W+", "_", label).strip("_").lower()
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            info = self.page.evaluate(self._JS_DIAG, label)
+            p = d / f"diag_{tag}_{stamp}.html"
+            p.write_text(f"<!-- label={label!r} hits={info.get('hits')} -->\n"
+                         + "\n<hr>\n".join(info.get("html") or []),
+                         encoding="utf-8", newline="\n")
+            try:
+                self.page.screenshot(path=str(d / f"diag_{tag}_{stamp}.png"))
+            except Exception:
+                pass
+            self._log(f"Đã lưu chẩn đoán giao diện «{label}»: {p.name} "
+                      f"({info.get('hits')} chỗ có chữ này).")
+            return str(p)
+        except Exception as e:      # noqa: BLE001
+            self._log(f"Không lưu được chẩn đoán «{label}»: {e}")
+            return None
 
     def max_mode_state(self) -> Optional[bool]:
         """True/False = Max Mode đang On/Off; None = không thấy hàng Max Mode."""
@@ -702,7 +946,10 @@ class SunoDriver:
                     pass
             self._wait(800)
         if st is None:
-            raise SunoUIChanged("Không thấy hàng 'Max Mode' trong More Options.")
+            self.dump_ui_diag("Max Mode")
+            raise SunoUIChanged("Không thấy hàng 'Max Mode' trong More Options "
+                                "(Suno đổi giao diện — đã lưu chẩn đoán vào "
+                                "data/_suno_inspect).")
         raise SunoUIChanged(
             f"Không {'bật' if on else 'tắt'} được Max Mode (On={st['on']}, "
             f"Off={st['off']}).")

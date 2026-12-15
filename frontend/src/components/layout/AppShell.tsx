@@ -4,46 +4,38 @@ import Sidebar from './Sidebar';
 import TaskBar from './TaskBar';
 import { BrowserAlertPopup, BrowserControl } from './BrowserControl';
 import { SettingsModal } from '../settings/SettingsModal';
-import { useSettings } from '../../api/settings';
 
 interface Props {
-  title: string;
+  title: ReactNode;
+  /** Dòng nhỏ phía trên tiêu đề (vd «Dự án / #106»). */
+  breadcrumb?: ReactNode;
+  /** Dòng giải thích ngắn dưới tiêu đề. */
+  subtitle?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
 }
 
-export default function AppShell({ title, actions, children }: Props) {
+export default function AppShell({ title, breadcrumb, subtitle, actions, children }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const { data: settings } = useSettings();
 
   return (
     <div className="flex h-full flex-col bg-background">
       <div className="flex min-h-0 flex-1">
-      <Sidebar />
-      <div className="flex flex-1 flex-col overflow-hidden">
-        <header className="flex items-center justify-between gap-4 border-b border-white/5 px-6 py-4">
-          <h1 className="text-xl font-semibold text-white">{title}</h1>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {actions}
-            <BrowserControl />
-            <button
-              onClick={() => setSettingsOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-sm text-gray-400 transition-colors hover:border-violet-500/50 hover:text-white"
-              title="Global Settings"
-            >
-              <span>⚙️</span>
-              <span>Settings</span>
-              {settings && !settings.has_api_key && (
-                <span
-                  className="h-2 w-2 rounded-full bg-yellow-400"
-                  title="API key not configured"
-                />
-              )}
-            </button>
-          </div>
-        </header>
-        <main className="flex-1 overflow-auto p-6">{children}</main>
-      </div>
+        <Sidebar onOpenSettings={() => setSettingsOpen(true)} />
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-white/5 px-6 py-3">
+            <div className="min-w-0">
+              {breadcrumb && <div className="mb-0.5 text-xs text-gray-500">{breadcrumb}</div>}
+              <h1 className="truncate text-xl font-semibold text-white">{title}</h1>
+              {subtitle && <p className="mt-0.5 text-xs text-gray-500">{subtitle}</p>}
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {actions}
+              <BrowserControl />
+            </div>
+          </header>
+          <main id="main-scroll" className="flex-1 overflow-auto px-6 py-5">{children}</main>
+        </div>
       </div>
       {/* Luôn hiện tác vụ đang chạy dù đang xem project nào */}
       <TaskBar />

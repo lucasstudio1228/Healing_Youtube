@@ -408,8 +408,9 @@ def visual_instrument_rules(spec: Optional[dict]) -> str:
 # THỂ LOẠI (music_style) → thông số Suno
 # ══════════════════════════════════════════════════════════════════
 GENRES: list[dict] = [
-    {"key": "lofi", "match": ["lofi", "lo fi", "lo-fi", "chillhop", "study"],
-     "label": "Lofi hip hop / chillhop",
+    {"key": "lofi", "match": ["lofi", "lo fi", "lo-fi", "chillhop", "lofi beats",
+                              "lofi study", "study beats"],
+     "label": "Lofi (hip hop / chillhop)",
      "bpm": (68, 88), "drums": "soft dusty boom-bap drums, brushed snare, light swing",
      "bass": "warm rounded sub bass", "beatless": False,
      "scales": "major 7th / minor 7th jazz harmony (e.g. Fmaj7, Dm9, Bbmaj7)",
@@ -433,6 +434,23 @@ GENRES: list[dict] = [
                  "a faint espresso machine hiss far away", "warm cozy room tone"],
      "mix": "warm intimate small-club sound, soft tape warmth, close lead mic, gentle plate reverb",
      "exclude": ["heavy 808", "EDM", "distorted guitar", "big band"]},
+    # Focus (2026-12-15): nhạc học bài / làm việc sâu — KHÔNG trống, nhịp
+    # đều, motif lặp nhẹ, không cao trào/bất ngờ (khác Lofi có trống boom-bap).
+    # Đứng SAU lofi: «Lofi Study» vẫn là Lofi; «Study, Focus» → thể loại này.
+    # 2026-12-15 (sau): người dùng bỏ «Study» như thể loại riêng → nhãn chỉ «Focus»;
+    # chữ study/học bài vẫn khớp về đây để project cũ «Study, Focus» không đổi.
+    {"key": "focus", "match": ["focus", "study", "studying", "concentration", "deep work",
+                               "deep focus", "productivity", "reading", "work music",
+                               "hoc bai", "tap trung"],
+     "label": "Focus",
+     "bpm": (60, 76), "drums": "", "bass": "", "beatless": True,
+     "scales": "major / Lydian / Dorian, simple consonant diatonic harmony, slow steady chord changes",
+     "accents": ["soft rain on a window", "a quiet library room tone", "a soft hush of air in a quiet room",
+                 "gentle page-turning ambience far away", "a soft distant clock-like pulse",
+                 "warm soft tape hiss", "a light night breeze outside", "a faint cozy fireplace crackle"],
+     "mix": "even, steady dynamics with no sudden peaks, warm soft high end, moderate reverb, "
+            "intimate but unobtrusive background sound",
+     "exclude": ["drums", "percussion", "beat", "sudden loud notes", "dramatic build-ups"]},
     {"key": "zen", "match": ["zen", "chinese", "oriental", "asian", "tao", "temple", "guqin"],
      "label": "Zen meditation",
      "bpm": (50, 66), "drums": "", "bass": "", "beatless": True,
@@ -458,7 +476,33 @@ GENRES: list[dict] = [
                  "a low warm drone", "faint field-recording wind", "gentle tape-delay echoes"],
      "mix": "deep reverb, wide stereo field, smooth low-mids, soft high shelf",
      "exclude": ["drums", "percussion", "beat"]},
-    {"key": "spa", "match": ["spa", "healing", "relax", "yoga", "massage", "wellness", "reiki"],
+    # Relaxing (2026-12-15, chuẩn người dùng): tiết tấu ĐỀU ĐỀU, không bất ngờ,
+    # không beat/drum/vocal/bass; màu nhạc TƯƠI TẮN, hơi hướng thiên nhiên; ~65 BPM
+    # (bpm_center → các bài 62–68 như khi người dùng chọn BPM cố định).
+    {"key": "relaxing", "match": ["relaxing", "relax", "relaxation", "relaxing music",
+                                  "thu gian"],
+     "label": "Relaxing",
+     "bpm": (62, 68), "bpm_center": 65, "drums": "", "bass": "", "beatless": True,
+     "scales": "bright major / major pentatonic / Lydian, simple consonant harmony, "
+               "slow even chord changes",
+     "character": "steady, even pulse from start to end with NO surprises (no sudden "
+                  "changes, no build-ups, no drops, no dramatic swells); bright, fresh, "
+                  "sunny colour with a natural, outdoor feel; no drums, no beat, no bass, "
+                  "no vocals",
+     "mood_tail": "steady and even, bright, fresh and natural",
+     "accents": ["distant morning birdsong", "a clear babbling brook",
+                 "a soft breeze through spring leaves", "light rain on fresh leaves",
+                 "a gentle waterfall far away", "rustling meadow grass",
+                 "soft morning air through the trees", "a quiet forest clearing ambience"],
+     "scenes": ["a sunlit spring meadow", "a clear forest stream in the morning",
+                "a light breeze over a flower field", "a calm lake glittering at sunrise",
+                "green hills after soft rain", "a garden full of birdsong",
+                "a bright mountain valley at dawn"],
+     "mix": "bright, fresh and airy, clean open high end, gentle reverb, steady even "
+            "dynamics with no sudden peaks",
+     "exclude": ["drums", "percussion", "beat", "bass", "sudden loud notes",
+                 "dramatic build-ups", "dark mood"]},
+    {"key": "spa", "match": ["spa", "healing", "yoga", "massage", "wellness", "reiki"],
      "label": "Healing spa relaxation",
      "bpm": (55, 72), "drums": "", "bass": "", "beatless": True,
      "scales": "major / major pentatonic, warm consonant harmony",
@@ -508,7 +552,7 @@ HARMONY_DRONE = "Harmony: a single faint low drone beneath the {short}"
 # Thông số UI Suno do TOOL đặt cố định (AI không cần/không được đổi) — ghi vào
 # lời nhắc để AI hiểu Styles là kênh DUY NHẤT điều khiển âm nhạc.
 SUNO_FIXED_PARAMS = (
-    "Suno settings fixed by the tool: model v6, Advanced mode, Lyrics without sung words "
+    "Suno settings fixed by the tool: newest Suno model (v6.1 Pro), Advanced mode, Lyrics without sung words "
     "(instrumental), Duration Auto (target 3-5 min songs), Max Mode On, Variety Off, "
     "Style Influence high and Weirdness low (stick closely to the Styles text), Styles "
     "box max 1000 characters, Exclude styles box filled by the tool. Your Styles text is "
@@ -532,6 +576,8 @@ ARRANGEMENTS = ("single", "rotate", "orchestral")
 # Gợi ý nhạc cụ xoay vòng hợp thể loại (key INSTRUMENTS) — người dùng tự chọn lại.
 ROTATION_HINTS: dict[str, tuple[str, ...]] = {
     "lofi": ("piano", "guitar", "kalimba", "vibraphone", "saxophone"),
+    "focus": ("piano", "guitar", "harp", "cello", "kalimba"),
+    "relaxing": ("piano", "harp", "guitar", "kalimba", "bamboo_flute"),
     "cafe": ("piano", "saxophone", "guitar", "vibraphone", "clarinet", "cello"),
     "zen": ("guzheng", "bamboo_flute", "erhu", "pipa", "shakuhachi"),
     "sleep": ("piano", "harp", "music_box", "cello", "kalimba"),
@@ -542,7 +588,7 @@ ROTATION_HINTS: dict[str, tuple[str, ...]] = {
 # Dàn giao hưởng mà người dùng không chọn giọng solo → tool chọn theo thể loại
 # (cũng là nhạc cụ nhân vật cầm trong ảnh/clip).
 ORCHESTRA_SOLO_HINTS: dict[str, str] = {
-    "lofi": "piano", "cafe": "piano", "sleep": "piano", "ambient": "cello",
+    "lofi": "piano", "focus": "piano", "relaxing": "harp", "cafe": "piano", "sleep": "piano", "ambient": "cello",
     "meditation": "cello", "spa": "harp", "zen": "erhu",
 }
 ORCHESTRA_ENSEMBLE = ("a warm full symphony orchestra: legato string section, soft "
@@ -632,6 +678,7 @@ def _suno_rules_single(spec: Optional[dict], genre: dict) -> str:
     return (
         f"{lead}\n"
         f"GENRE PROFILE: {genre['label']}. Tempo range {lo}-{hi} BPM. Rhythm: {rhythm}. "
-        f"Harmony: {genre['scales']}. Typical textures: {', '.join(textures)}. "
+        + (f"Character (MANDATORY): {genre['character']}. " if genre.get("character") else "")
+        + f"Harmony: {genre['scales']}. Typical textures: {', '.join(textures)}. "
         f"Mix: {genre['mix']}.\n"
         f"{SUNO_FIXED_PARAMS}")

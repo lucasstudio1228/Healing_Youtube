@@ -21,6 +21,7 @@ AN TOÀN:
 from __future__ import annotations
 
 import json
+import os
 import random
 import time
 import uuid
@@ -289,6 +290,64 @@ def upgrade_plan_v2(cfg: dict, instrument: str, music_style: str) -> bool:
     return True
 
 
+def spare_prompt_count(count: int) -> int:
+    """Số prompt DỰ PHÒNG (cho bài bị loại / bù bài) xin ChatGPT viết sẵn cùng lúc."""
+    return max(2, min(6, int(count) // 4))
+
+
+def _direct_prompt_plan(project: Project, cfg: dict, context: dict, brief: dict,
+                        arr: dict, hints: dict, log=None) -> None:
+    """ChatGPT web (model mạnh nhất + suy nghĩ cao nhất) viết TRỌN Styles + Exclude
+    cho từng lượt Create theo đúng thông số New Project (2026-12-15). Không viết
+    được → ValueError (dừng TRƯỚC khi mở Suno, không tốn credit; không tự ghép
+    prompt thay thế vì chính phần code ghép làm lẫn nhạc cụ)."""
+    from backend.core_bridge import get_api_config_from_db
+    from backend.database import DB_PATH
+    from .suno_prompt import PROMPT_WORKFLOW_VERSION, close_producer, producer_api_config
+    from .suno_web_plan import PLAN_VERSION, generate_suno_plan_web
+    count = int(cfg["max_create_actions"])
+    durations = (int(cfg.get("preferred_duration_seconds_min") or 180),
+                 int(cfg.get("preferred_duration_seconds_max") or 300))
+    pcfg = producer_api_config(get_api_config_from_db(str(DB_PATH)), log)
+    try:
+        res = generate_suno_plan_web(
+            json.dumps(context, ensure_ascii=False), pcfg, log=log,
+            project_title=project.name, creative_brief=brief["music"],
+            arrangement=arr["arrangement"], rotation=arr["rotate_instruments"],
+            bpm=arr["bpm"], style_hint=hints["style"], exclude_hint=hints["exclude"],
+            count=count, spares=spare_prompt_count(count), durations=durations,
+            approved_styles=cfg["styles"] if cfg.get("styles_supplied") else "")
+    finally:
+        close_producer(pcfg)
+    if not res:
+        raise ValueError("ChatGPT web chưa viết được prompt Suno đạt chuẩn (Styles + Exclude "
+                         "cho từng lượt Create). Kiểm tra đăng nhập ChatGPT (⚙️ Cài đặt) rồi "
+                         "chạy lại — chưa mở Suno, không tốn credit.")
+    plan = res["plan"]
+    cfg["prompt_plan"] = plan
+    cfg["spare_prompts"] = res["spares"]
+    cfg["styles"], cfg["exclusions"] = plan[0]["styles"], plan[0]["exclusions"]
+    cfg["prompt_engine"] = PLAN_VERSION
+    cfg["bpm_range"] = res["bpm_range"]
+    cfg["arrangement"] = res["arrangement"]
+    params = res.get("suno_params") or {}
+    if params and not cfg.get("sliders_supplied"):
+        cfg.update({k: int(v) for k, v in params.items()
+                    if k in ("weirdness", "style_influence")})
+        cfg["suno_params_source"] = res.get("engine") or "chatgpt_web"
+    if log and (res["arrangement"] != "single" or arr["bpm"]):
+        names = {"rotate": "mỗi bài 1 nhạc cụ chủ đạo khác",
+                 "orchestral": "dàn nhạc giao hưởng"}.get(res["arrangement"],
+                                                         "1 nhạc cụ chủ đạo")
+        leads = ", ".join(dict.fromkeys(p.get("instrument", "") for p in plan
+                                        if p.get("instrument")))
+        log(f"Phối khí: {names}{f' ({leads})' if leads else ''}; BPM: "
+            f"{arr['bpm'] or 'tự động theo thể loại'}.")
+    cfg["creative_brief"] = brief
+    cfg["creative_context"] = context
+    cfg["prompt_workflow_version"] = PROMPT_WORKFLOW_VERSION
+
+
 def prepare_batch_prompts(project: Project, cfg: dict, log=None) -> dict:
     """Freeze a project-specific, per-Create music plan before opening Suno."""
     from .prompt_catalog import project_brief, claim_prompts, prompt_hash
@@ -310,6 +369,13 @@ def prepare_batch_prompts(project: Project, cfg: dict, log=None) -> dict:
         hints = music_hints(project)
         cfg.update(arrangement=arr["arrangement"], bpm=arr["bpm"],
                    rotate_instruments=arr["rotate_instruments"])
+        from .suno_web_plan import direct_plan_enabled
+        if direct_plan_enabled():
+            _direct_prompt_plan(project, cfg, context, brief, arr, hints, log)
+    if not cfg.get("prompt_plan"):
+        from backend.project_settings import arrangement_of, music_hints
+        arr = arrangement_of(project)
+        hints = music_hints(project)
         styles = cfg["styles"]
         if not cfg.get("styles_supplied"):
             from backend.core_bridge import get_api_config_from_db
@@ -438,6 +504,17 @@ def _touch(session: Session, batch: SunoBatch, phase: Optional[str] = None,
     session.refresh(batch)
 
 
+# Danh tính tiến trình backend này — gắn vào lock_token. Mỗi DB chỉ có MỘT backend
+# (preview :8010 dùng bản sao DB), nên khoá mang danh tính KHÁC = của tiến trình
+# trước đã chết (tắt/mở lại tool giữa lúc Suno chạy, 2026-12-14 lô #93) → khoá mồ côi,
+# gỡ luôn thay vì bắt chờ hết TTL 1 giờ.
+_LOCK_OWNER = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+def _lock_is_ours(token: Optional[str]) -> bool:
+    return bool(token) and token.startswith(_LOCK_OWNER + ":")
+
+
 def _acquire_lock(session: Session, batch: SunoBatch,
                   ttl_sec: int = 3600) -> str:
     """Chốt để 1 batch không bị 2 worker chạy song song. Trả lock_token."""
@@ -446,11 +523,11 @@ def _acquire_lock(session: Session, batch: SunoBatch,
         exp = batch.lock_expires_at
         if exp.tzinfo is None:
             exp = exp.replace(tzinfo=timezone.utc)
-        if exp > now:
+        if exp > now and _lock_is_ours(batch.lock_token):
             raise SunoError(
                 "Batch Suno này đang được xử lý bởi tiến trình khác (đang khoá). "
                 "Chờ nó xong hoặc thử lại sau.")
-    token = uuid.uuid4().hex
+    token = f"{_LOCK_OWNER}:{uuid.uuid4().hex}"
     batch.lock_token = token
     batch.lock_expires_at = now + timedelta(seconds=ttl_sec)
     session.add(batch)
@@ -765,7 +842,7 @@ def _configure_create_form(driver: SunoDriver, cfg: dict, dry_run: bool) -> None
     # bắt buộc, ưu tiên 3–5 phút — _prefer_duration / _replace_dead_creates).
     # Kiểm TRƯỚC các bước khác: nếu phải tải lại trang thì không mất gì đã điền.
     driver.ensure_duration_auto()
-    driver.select_model(cfg.get("preferred_model", "v6"),
+    driver.select_model(cfg.get("preferred_model") or "latest",
                         allow_fallback=cfg.get("allow_model_fallback", False))
     driver.ensure_creative_sliders(_slider_values(cfg))
     if cfg.get("instrumental", True):

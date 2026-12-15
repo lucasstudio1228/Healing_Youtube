@@ -11,17 +11,7 @@ import type { SunoPhase, SunoStartBody, SunoSelectorCheck } from "../../types";
 import ArrangementBpmFields, {
   type ArrangementValue,
 } from "../projects/ArrangementBpmFields";
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="rounded-xl border border-white/5 bg-surface p-4">
-      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-400">
-        {title}
-      </h2>
-      {children}
-    </div>
-  );
-}
+import Section from "../shared/Section";
 
 /** 1 ô đếm — value/target. `done` bật màu xanh khi đạt/ vượt target. */
 function Counter(
@@ -230,7 +220,7 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
   useEffect(() => {
     if (!inited || !project) return;
     const next = {
-      preferred_model: model.trim() || "v6",
+      preferred_model: model.trim() || "latest",
       target_tracks: target,
       preferred_duration_seconds_min: durMin,
       preferred_duration_seconds_max: durMax,
@@ -448,55 +438,15 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
     batch.imported_tracks >= batch.target_tracks;
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      {/* Cột trái: preset + tiến độ + counters */}
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      {/* Cột trái: việc chính (ý tưởng → chạy) + tiến độ */}
       <div className="space-y-4">
-        <Section title="Preset phong cách">
-          <div className="space-y-1.5">
-            {cfg.presets.map((p) => {
-              const active = preset === p.key;
-              return (
-                <button
-                  key={p.key}
-                  disabled={busy}
-                  onClick={() => {
-                    setPreset(p.key);
-                    // Quick-fill: nạp Styles/Exclusions của preset (có thể sửa lại).
-                    setStyles(p.styles);
-                    setExclusions(p.exclusions);
-                    setGenNote(null);
-                    setAiParams(null);
-                    setProducerNote(null);
-                  }}
-                  className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-40 ${
-                    active
-                      ? "border-accent bg-accent/15 text-white"
-                      : "border-white/10 bg-background text-gray-300 hover:bg-white/5"
-                  }`}
-                >
-                  <span>{active ? "●" : "○"}</span>
-                  <span className="text-sm font-semibold">{p.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-2 text-[11px] text-gray-600">
-            Chọn preset để nạp nhanh Styles/Exclusions bên dưới — hoặc mô tả ý tưởng
-            riêng để AI tự viết. Bạn luôn sửa lại được trước khi chạy.
-          </p>
-        </Section>
-
-        <Section title="Ý tưởng của bạn → AI viết prompt (luôn KHÔNG LỜI)">
-          <p className="mb-2 text-xs text-gray-500">
-            AI tự đoán nhạc cụ &amp; không khí từ <b>Tên project (Project Title)</b> — bạn
-            không cần chỉ dùng sáo trúc, có thể là piano, guitar, hang drum, kalimba, đàn
-            tranh, harp, synth pad… Nếu muốn chính xác hơn, mô tả thêm ý tưởng/khung cảnh
-            bên dưới. Khi bấm <b>AI viết prompt</b>, AI sẽ viết brief thật chi tiết cho Suno
-            (BPM, tông/âm giai, vòng hợp âm, tính chất giai điệu, phối khí, mix) để chất
-            lượng cao nhất. Nhạc luôn <b>instrumental, không giọng hát/lời</b>.
-            Có thể gõ tiếng Việt — tool <b>tự dịch sang tiếng Anh</b> khi lưu để mọi
-            prompt đồng nhất 100% tiếng Anh.
-          </p>
+        <Section
+          icon="✨"
+          title="Nhập ý tưởng rồi bấm chạy"
+          highlight
+          hint={<>Viết vài chữ về không khí/khung cảnh (tiếng Việt được — tool tự dịch sang tiếng Anh). Nhạc cụ, thể loại, BPM lấy theo thông số lúc tạo project. Nhạc luôn <b>không lời</b>.</>}
+        >
           <textarea
             value={idea}
             disabled={busy}
@@ -536,14 +486,11 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
               );
             })}
           </div>
-          <p className="mt-1 text-[10px] text-gray-600">
-            Cả hai nút: AI viết prompt rồi chạy LIVE ngay (tốn credit Suno), không hỏi lại.
-            <b> FULL AUTO</b> làm tiếp Video và lưu <b>bản nháp</b> YouTube;
-            <b> AUTO AUDIO</b> chỉ tạo nhạc + Mix rồi dừng (không dựng video, không
-            YouTube — mở thư mục ở tab Audio). Vẫn dừng nếu chạm hạn mức, gặp CAPTCHA
-            hoặc cần đăng nhập. Chỉ muốn viết prompt rồi tự bấm Start? Dùng nút ▶ Start
-            ở cột phải.
-          </p>
+          <ul className="mt-2 space-y-0.5 text-[11px] text-gray-500">
+            <li><b className="text-gray-300">✨ FULL AUTO</b> — làm trọn: nhạc → mix → ảnh/clip → video → lưu <b>bản nháp</b> YouTube → Short.</li>
+            <li><b className="text-gray-300">🎵 AUTO AUDIO</b> — chỉ tạo nhạc + mix rồi dừng (không video, không YouTube).</li>
+            <li>Bấm là chạy LIVE ngay (tốn credit Suno). Tool tự dừng khi chạm hạn mức, gặp xác minh hoặc cần đăng nhập — bạn xử lý rồi bấm <b>⏵ Tiếp tục</b>.</li>
+          </ul>
           {producerNote && (
             <p className="mt-2 rounded bg-background/60 p-2 text-[11px] text-sky-300">
               {producerNote}
@@ -568,40 +515,9 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
               )}
             </div>
           )}
-
-          <label className="mt-3 block">
-            <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
-              Styles gốc (English, có thể sửa; nên dưới 600 ký tự)
-            </span>
-            <textarea
-              value={styles}
-              disabled={busy}
-              onChange={(e) => setStyles(e.target.value)}
-              rows={4}
-              className="w-full resize-y rounded-lg border border-white/10 bg-background px-3 py-2 text-xs text-gray-300 focus:border-accent focus:outline-none disabled:opacity-50"
-            />
-          </label>
-          <label className="mt-2 block">
-            <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
-              Exclude styles (loại trừ — luôn giữ các từ khoá loại bỏ giọng hát)
-            </span>
-            <textarea
-              value={exclusions}
-              disabled={busy}
-              onChange={(e) => setExclusions(e.target.value)}
-              rows={2}
-              className="w-full resize-y rounded-lg border border-white/10 bg-background px-3 py-2 text-xs text-gray-300 focus:border-accent focus:outline-none disabled:opacity-50"
-            />
-          </label>
-          <p className="mt-1.5 text-[10px] text-gray-600">
-            Tool bổ sung đặc trưng riêng của project và biến thể giai điệu cho từng lượt Create,
-            lưu kế hoạch để chạy tiếp không đổi prompt. Prompt cuối phải dưới 1.000 ký tự;
-            nếu quá dài Tool dừng, không tự cắt. Exclude luôn có các từ loại trừ giọng hát;
-            vẫn cần nghe kiểm tra đầu ra.
-          </p>
         </Section>
 
-        <Section title="Tiến độ batch">
+        <Section icon="📊" title="Tiến độ tạo nhạc">
           {/* Trạng thái mở UI đăng nhập + kết quả kiểm tra selector (không phụ
               thuộc batch — hiện cả khi chưa có batch nào). */}
           {loginBusy && (
@@ -704,106 +620,104 @@ export default function SunoPanel({ projectId }: { projectId: number }) {
             </p>
           )}
         </Section>
-      </div>
 
-      {/* Cột phải: model/params/limits + hành động */}
-      <div className="space-y-4">
-        <Section title="Model & thông số tạo">
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
-                Model ưu tiên
-              </span>
-              <input
-                type="text"
-                value={model}
-                disabled={busy}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="v6"
-                className="w-full rounded-lg border border-white/10 bg-background px-3 py-2 text-sm text-gray-200 focus:border-accent focus:outline-none disabled:opacity-50"
-              />
-            </label>
-            {numField("Số track mục tiêu", target, setTarget, undefined, 60)}
-            {minField("Thời lượng min (phút)", durMin, setDurMin, 180, "ưu tiên (mềm)")}
-            {minField("Thời lượng max (phút)", durMax, setDurMax, 300, "ưu tiên (mềm)")}
-            {minField("Tối thiểu (phút)", durMinimum, setDurMinimum, 120, "loại bài ngắn hơn")}
-          </div>
-          <div className="mt-3 space-y-2">
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
-              <input type="checkbox" className="h-4 w-4 accent-accent" checked={allowFallback}
-                     disabled={busy} onChange={(e) => setAllowFallback(e.target.checked)} />
-              Cho phép dùng model khác nếu không chọn được model ưu tiên
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
-              <input type="checkbox" className="h-4 w-4 accent-accent" checked={maxMode}
-                     disabled readOnly />
-              Max Mode: luôn bật (giữ nhất quán nhạc cụ suốt bài — tốn gấp đôi credit, ~20/lượt Create)
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
-              <input type="checkbox" className="h-4 w-4 accent-accent" checked={autoContinue}
-                     disabled={busy} onChange={(e) => setAutoContinue(e.target.checked)} />
-              Tự chạy tiếp sau khi import đủ {target} WAV: Mix {target} track → render Video
-            </label>
-          </div>
-        </Section>
-
-        {arr && project && (
-          <div className={busy ? "pointer-events-none opacity-50" : ""}>
-            <ArrangementBpmFields
-              value={arr}
-              onChange={(patch) => setArr((v) => (v ? { ...v, ...patch } : v))}
-              instrument={project.instrument ?? ""}
-              musicStyle={project.music_style ?? ""}
-              creates={Math.ceil(target / 2)}
-            />
-            <p className="mt-1 text-[10px] text-gray-600">
-              Áp dụng từ lượt Suno kế tiếp (lượt đang chạy giữ prompt đã chốt). Nên bấm lại «AI viết prompt» để xem trước.
-            </p>
-          </div>
-        )}
-
-        <Section title="Ngân sách (chốt an toàn — xác nhận trước khi chạy live)">
-          <div className="grid grid-cols-3 gap-3">
-            {numField("Max lượt Create", maxCreate, setMaxCreate)}
-            {numField("Max credit tạo", maxCredits, setMaxCredits, "tham khảo · 20/lượt Create", 5000)}
-            {numField("Max lượt tải", maxDownloads, setMaxDownloads)}
+        <Section
+          icon="📝"
+          title="Xem / sửa prompt (Styles & Exclude)"
+          collapsible
+          storageKey="suno-prompt"
+          summary={styles ? `${styles.length} ký tự` : "chưa có — AI sẽ tự viết"}
+          hint="Không bắt buộc. Chọn preset để nạp nhanh, hoặc sửa tay trước khi bấm ▶ Start."
+        >
+          <p className="mb-1.5 text-[11px] uppercase tracking-wide text-gray-500">Preset phong cách</p>
+          <div className="space-y-1.5">
+            {cfg.presets.map((p) => {
+              const active = preset === p.key;
+              return (
+                <button
+                  key={p.key}
+                  disabled={busy}
+                  onClick={() => {
+                    setPreset(p.key);
+                    // Quick-fill: nạp Styles/Exclusions của preset (có thể sửa lại).
+                    setStyles(p.styles);
+                    setExclusions(p.exclusions);
+                    setGenNote(null);
+                    setAiParams(null);
+                    setProducerNote(null);
+                  }}
+                  className={`flex w-full items-start gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-40 ${
+                    active
+                      ? "border-accent bg-accent/15 text-white"
+                      : "border-white/10 bg-background text-gray-300 hover:bg-white/5"
+                  }`}
+                >
+                  <span>{active ? "●" : "○"}</span>
+                  <span className="text-sm font-semibold">{p.label}</span>
+                </button>
+              );
+            })}
           </div>
           <p className="mt-2 text-[11px] text-gray-600">
-            Tool dừng khi chạm trần lượt Create / lượt tải, khi còn &lt;20 credit hoặc khi
-            Suno báo hết lượt tải. WAV tải qua Studio (Premier: không giới hạn lượt tải).
-            Không tự mua thêm credit/lượt tải.
+            Chọn preset để nạp nhanh Styles/Exclusions bên dưới — hoặc mô tả ý tưởng
+            riêng để AI tự viết. Bạn luôn sửa lại được trước khi chạy.
+          </p>
+          <label className="mt-3 block">
+            <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
+              Styles gốc (English, có thể sửa; nên dưới 600 ký tự)
+            </span>
+            <textarea
+              value={styles}
+              disabled={busy}
+              onChange={(e) => setStyles(e.target.value)}
+              rows={4}
+              className="w-full resize-y rounded-lg border border-white/10 bg-background px-3 py-2 text-xs text-gray-300 focus:border-accent focus:outline-none disabled:opacity-50"
+            />
+          </label>
+          <label className="mt-2 block">
+            <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
+              Exclude styles (loại trừ — luôn giữ các từ khoá loại bỏ giọng hát)
+            </span>
+            <textarea
+              value={exclusions}
+              disabled={busy}
+              onChange={(e) => setExclusions(e.target.value)}
+              rows={2}
+              className="w-full resize-y rounded-lg border border-white/10 bg-background px-3 py-2 text-xs text-gray-300 focus:border-accent focus:outline-none disabled:opacity-50"
+            />
+          </label>
+          <p className="mt-1.5 text-[10px] text-gray-600">
+            Đây là prompt gốc. Khi chạy, ChatGPT web (model cao nhất, thinking cao nhất) viết
+            TRỌN Styles + Exclude riêng cho từng lượt Create theo đúng thông số project (nhạc cụ,
+            phối khí, BPM, Style/Exclude bạn nhập); tool chỉ kiểm tra và đòi sửa nếu sai, không tự
+            chèn chữ. Kế hoạch được lưu để chạy tiếp không đổi prompt. Vẫn nên nghe kiểm tra đầu ra.
           </p>
         </Section>
+      </div>
 
-        <Section title="Thao tác">
+      {/* Cột phải: điều khiển + cài đặt nâng cao (thu gọn) */}
+      <div className="space-y-4">
+        <Section icon="🎛️" title="Điều khiển" hint="Đang chạy thì Tạm dừng / Tiếp tục / Huỷ ở đây.">
           <div className="space-y-2">
-            {/* Mở UI Suno để đăng nhập + tự kiểm tra/sửa selector khi giao diện đổi. */}
-            {loginBusy ? (
-              <button
-                className={`${danger} w-full`}
-                disabled={closeBrowser.isPending}
-                onClick={() => closeBrowser.mutate()}
-              >
-                ✕ Đóng trình duyệt (đang mở để đăng nhập / kiểm tra selector)
+            <div className="grid grid-cols-3 gap-2">
+              <button className={ghost} disabled={!busy || pause.isPending}
+                      onClick={() => pause.mutate()}>
+                ⏸ Tạm dừng
               </button>
-            ) : (
-              <button
-                className={`${ghost} w-full`}
-                disabled={busy || openBrowser.isPending}
-                onClick={() => openBrowser.mutate()}
-              >
-                🌐 Mở UI Suno để đăng nhập &amp; kiểm tra/cập nhật selector (không tốn credit)
+              <button className={ghost} disabled={!canResume || resume.isPending}
+                      onClick={() => resume.mutate()}>
+                ⏵ Tiếp tục
               </button>
-            )}
-
-            <button
-              className={`${ghost} w-full`}
-              disabled={busy || dryRun.isPending || genStyles.isPending}
-              onClick={() => dryRun.mutate(buildBody())}
-            >
-              🧪 Dry-run (điền form + đọc credits — KHÔNG tạo/tải, không tốn credit)
-            </button>
-
+              <button className={danger}
+                      disabled={(!busy && (batch == null || isTerminal)) || cancel.isPending}
+                      onClick={() => {
+                        if (confirm("Huỷ hẳn batch Suno này? (không thể resume)")) {
+                          cancel.mutate();
+                        }
+                      }}>
+                ✕ Huỷ
+              </button>
+            </div>
             <button
               className={`${primary} w-full`}
               disabled={busy || start.isPending || genStyles.isPending}
@@ -842,29 +756,140 @@ Thiếu thời lượng mix thì tự bù bằng bài ngắn đã tải (dài nh
               </button>
             )}
 
-            <div className="grid grid-cols-3 gap-2 pt-1">
-              <button className={ghost} disabled={!busy || pause.isPending}
-                      onClick={() => pause.mutate()}>
-                ⏸ Tạm dừng
+            {loginBusy && (
+              <button
+                className={`${danger} w-full`}
+                disabled={closeBrowser.isPending}
+                onClick={() => closeBrowser.mutate()}
+              >
+                ✕ Đóng trình duyệt Suno (đang mở để đăng nhập / kiểm tra)
               </button>
-              <button className={ghost} disabled={!canResume || resume.isPending}
-                      onClick={() => resume.mutate()}>
-                ⏵ Tiếp tục
-              </button>
-              <button className={danger}
-                      disabled={(!busy && (batch == null || isTerminal)) || cancel.isPending}
-                      onClick={() => {
-                        if (confirm("Huỷ hẳn batch Suno này? (không thể resume)")) {
-                          cancel.mutate();
-                        }
-                      }}>
-                ✕ Huỷ
-              </button>
-            </div>
+            )}
           </div>
         </Section>
 
-        <Section title="An toàn & lưu ý">
+        <Section
+          icon="🔑"
+          title="Đăng nhập & kiểm tra Suno"
+          collapsible
+          storageKey="suno-tools"
+          summary="không tốn credit"
+          hint="Lần đầu dùng: mở Suno, tự đăng nhập trong cửa sổ hiện ra rồi bấm Đóng trình duyệt."
+        >
+          <div className="space-y-2">
+            {!loginBusy && (
+              <button
+                className={`${ghost} w-full`}
+                disabled={busy || openBrowser.isPending}
+                onClick={() => openBrowser.mutate()}
+              >
+                🌐 Mở Suno để đăng nhập &amp; kiểm tra giao diện (không tốn credit)
+              </button>
+            )}
+            <button
+              className={`${ghost} w-full`}
+              disabled={busy || dryRun.isPending || genStyles.isPending}
+              onClick={() => dryRun.mutate(buildBody())}
+            >
+              🧪 Dry-run (điền form + đọc credits — KHÔNG tạo/tải, không tốn credit)
+            </button>
+
+          </div>
+        </Section>
+
+        <Section
+          icon="⚙️"
+          title="Model & số bài"
+          badge="Nâng cao"
+          collapsible
+          storageKey="suno-model"
+          summary={`${model || "latest"} · ${target} bài · Max Mode`}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block">
+              <span className="mb-1 block text-[11px] uppercase tracking-wide text-gray-500">
+                Model ưu tiên
+              </span>
+              <input
+                type="text"
+                value={model}
+                disabled={busy}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="latest"
+                title="latest = model mới nhất của Suno (hiện là v6.1 Pro). Gõ tên cụ thể (vd v6.1, v6-wild) để khoá model."
+                className="w-full rounded-lg border border-white/10 bg-background px-3 py-2 text-sm text-gray-200 focus:border-accent focus:outline-none disabled:opacity-50"
+              />
+            </label>
+            {numField("Số track mục tiêu", target, setTarget, undefined, 60)}
+            {minField("Thời lượng min (phút)", durMin, setDurMin, 180, "ưu tiên (mềm)")}
+            {minField("Thời lượng max (phút)", durMax, setDurMax, 300, "ưu tiên (mềm)")}
+            {minField("Tối thiểu (phút)", durMinimum, setDurMinimum, 120, "loại bài ngắn hơn")}
+          </div>
+          <div className="mt-3 space-y-2">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
+              <input type="checkbox" className="h-4 w-4 accent-accent" checked={allowFallback}
+                     disabled={busy} onChange={(e) => setAllowFallback(e.target.checked)} />
+              Cho phép dùng model khác nếu không chọn được model ưu tiên
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
+              <input type="checkbox" className="h-4 w-4 accent-accent" checked={maxMode}
+                     disabled readOnly />
+              Max Mode: luôn bật (giữ nhất quán nhạc cụ suốt bài — tốn gấp đôi credit, ~20/lượt Create)
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-300">
+              <input type="checkbox" className="h-4 w-4 accent-accent" checked={autoContinue}
+                     disabled={busy} onChange={(e) => setAutoContinue(e.target.checked)} />
+              Tự chạy tiếp sau khi import đủ {target} WAV: Mix {target} track → render Video
+            </label>
+          </div>
+        </Section>
+
+        {arr && project && (
+          <Section
+            icon="🎼"
+            title="Phối khí & BPM"
+            badge="Nâng cao"
+            collapsible
+            storageKey="suno-arr"
+            summary={`${({ single: "1 nhạc cụ", rotate: "xoay vòng nhạc cụ", orchestral: "dàn nhạc" } as Record<string, string>)[arr.arrangement] ?? arr.arrangement} · ${arr.bpm ? `${arr.bpm} BPM` : "BPM tự động"}`}
+          >
+            <div className={busy ? "pointer-events-none opacity-50" : ""}>
+            <ArrangementBpmFields
+              framed={false}
+              value={arr}
+              onChange={(patch) => setArr((v) => (v ? { ...v, ...patch } : v))}
+              instrument={project.instrument ?? ""}
+              musicStyle={project.music_style ?? ""}
+              creates={Math.ceil(target / 2)}
+            />
+            <p className="mt-1 text-[10px] text-gray-600">
+              Áp dụng từ lượt Suno kế tiếp (lượt đang chạy giữ prompt đã chốt). Nên bấm lại «AI viết prompt» để xem trước.
+            </p>
+            </div>
+          </Section>
+        )}
+
+        <Section
+          icon="💳"
+          title="Ngân sách an toàn"
+          badge="Nâng cao"
+          collapsible
+          storageKey="suno-budget"
+          summary={`≤ ${maxCreate} lượt Create · ≤ ${maxDownloads} lượt tải`}
+        >
+          <div className="grid grid-cols-3 gap-3">
+            {numField("Max lượt Create", maxCreate, setMaxCreate)}
+            {numField("Max credit tạo", maxCredits, setMaxCredits, "tham khảo · 20/lượt Create", 5000)}
+            {numField("Max lượt tải", maxDownloads, setMaxDownloads)}
+          </div>
+          <p className="mt-2 text-[11px] text-gray-600">
+            Tool dừng khi chạm trần lượt Create / lượt tải, khi còn &lt;20 credit hoặc khi
+            Suno báo hết lượt tải. WAV tải qua Studio (Premier: không giới hạn lượt tải).
+            Không tự mua thêm credit/lượt tải.
+          </p>
+        </Section>
+
+        <Section icon="🛡️" title="An toàn & lưu ý" collapsible storageKey="suno-safety">
           <ul className="list-disc space-y-1 pl-4 text-xs text-gray-500">
             <li>Lần đầu, cửa sổ trình duyệt mở để bạn <b>tự đăng nhập Suno</b> (session lưu lại, profile riêng — không dùng chung Chrome cá nhân).</li>
             <li>Chỉ WAV tải chính chủ từ Suno + xác thực bằng ffprobe (đúng container WAV, có audio, đủ thời lượng, không lặng, không trùng) mới được import.</li>

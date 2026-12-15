@@ -197,13 +197,37 @@ def suno_generate_styles(project_id: int, body: GenStylesBody,
             from backend.project_settings import arrangement_of, music_hints
             arr = arrangement_of(project)
             hints = music_hints(project)
-            result = generate_suno_styles(json.dumps(context, ensure_ascii=False), pcfg,
-                                          log=_producer_log, project_title=title,
-                                          creative_brief=brief["music"],
-                                          arrangement=arr["arrangement"], bpm=arr["bpm"],
-                                          rotation=arr["rotate_instruments"],
-                                          style_hint=hints["style"],
-                                          exclude_hint=hints["exclude"])
+            from backend.video.suno_web_plan import (direct_plan_enabled,
+                                                     generate_suno_plan_web)
+            if direct_plan_enabled():
+                # 2026-12-15: ChatGPT web viết TRỌN Styles + Exclude (không ghép code).
+                from backend.video.suno_service import resolve_batch_config
+                from backend.project_settings import suno_overrides
+                try:
+                    bc = resolve_batch_config(suno_overrides(project))
+                except ValueError:
+                    bc = resolve_batch_config({})
+                res = generate_suno_plan_web(
+                    json.dumps(context, ensure_ascii=False), pcfg, log=_producer_log,
+                    project_title=title, creative_brief=brief["music"],
+                    arrangement=arr["arrangement"], rotation=arr["rotate_instruments"],
+                    bpm=arr["bpm"], style_hint=hints["style"],
+                    exclude_hint=hints["exclude"], count=1,
+                    durations=(int(bc.get("preferred_duration_seconds_min") or 180),
+                               int(bc.get("preferred_duration_seconds_max") or 300)))
+                if res:
+                    first = res["plan"][0]
+                    result = {"styles": first["styles"], "exclusions": first["exclusions"],
+                              "suno_params": res["suno_params"], "engine": res["engine"],
+                              "analysis": res["analysis"]}
+            else:
+                result = generate_suno_styles(json.dumps(context, ensure_ascii=False), pcfg,
+                                              log=_producer_log, project_title=title,
+                                              creative_brief=brief["music"],
+                                              arrangement=arr["arrangement"], bpm=arr["bpm"],
+                                              rotation=arr["rotate_instruments"],
+                                              style_hint=hints["style"],
+                                              exclude_hint=hints["exclude"])
         finally:
             close_producer(pcfg)
 

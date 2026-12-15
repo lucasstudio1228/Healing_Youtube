@@ -599,8 +599,14 @@ class LeadFirstFormTests(unittest.TestCase):
                                                           music_spec.find_genre("Lofi"))
         plan = suno_prompt.build_suno_prompt_plan(styles, excl, 3, music_style="Lofi",
                                                   instrument="Piano")
-        self.assertIn("Harmony on the piano: Gmaj7 – Em9 – Cmaj7 – D7", plan[1]["styles"])
-        self.assertTrue(plan[0]["variation"].startswith("The piano opens the motif"))
+        # Lượt 2: giọng G major + họ vòng hợp âm I–vi–IV–V dựng đúng giọng (2026-12-15).
+        self.assertIn("Key: G major", plan[1]["styles"])
+        self.assertIn("Harmony on the piano: Gmaj7 – Em7 – Cmaj7 – D7", plan[1]["styles"])
+        self.assertTrue(plan[0]["variation"].startswith(
+            "Flowing broken-chord arpeggios under the piano melody"))
+        for it in plan:
+            self.assertTrue(it["styles"].startswith("Lead: "))
+            self.assertIn("The piano alone carries the melody:", it["styles"])
 
     def test_restyle_from_v1_roundtrip(self):
         v1 = ("Chinese zen meditation, serene, airy. Lead: solo Chinese bamboo flute, breathy "

@@ -118,7 +118,10 @@ function MusicStyleInput({
   className: string;
 }) {
   const { data } = useInstrumentCatalog();
-  const options = [...new Set([...extra, ...(data?.genres ?? []).map((g) => g.label)])];
+  // Tên ngắn hay dùng (2026-12-15) đứng đầu → khớp thể loại ở music_spec.GENRES.
+  // Không còn «Study» riêng (người dùng bỏ) — gõ Study vẫn hiểu là Focus.
+  const options = [...new Set(['Relaxing', 'Lofi', 'Focus', ...extra,
+                               ...(data?.genres ?? []).map((g) => g.label)])];
   return (
     <>
       <input
@@ -126,7 +129,7 @@ function MusicStyleInput({
         list={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="vd: Lofi, Cafe Jazz, Chinese Zen Music, Deep Sleep…"
+        placeholder="vd: Relaxing, Lofi, Focus, Cafe Jazz, Chinese Zen Music, Deep Sleep…"
       />
       <datalist id={id}>
         {options.filter(Boolean).map((v) => (

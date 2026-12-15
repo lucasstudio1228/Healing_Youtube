@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import AppShell from '../components/layout/AppShell';
 import BatchProgressBar from '../components/projects/BatchProgressBar';
 import ProjectCard from '../components/projects/ProjectCard';
@@ -7,6 +7,7 @@ import ProjectFormModal from '../components/projects/ProjectFormModal';
 import StorageCleanupModal from '../components/projects/StorageCleanupModal';
 import TrashModal from '../components/projects/TrashModal';
 import ConfirmDialog from '../components/shared/ConfirmDialog';
+import { StatePill } from '../components/projects/ProjectProgressView';
 import {
   useActiveBatch,
   useBulkDeleteProjects,
@@ -36,6 +37,57 @@ import {
 const BATCH_KEY_STORAGE = 'activeBatchKey';
 // Cách xem danh sách (theo ngày / theo lô) — nhớ qua lần mở sau.
 const VIEW_MODE_STORAGE = 'projectsViewMode';
+// Đã tắt khung «Mới dùng lần đầu?» trên trang Dự án.
+const WELCOME_STORAGE = 'welcomeDismissed';
+
+/** Ô thống kê bấm được để lọc danh sách. */
+const TILES: { f: StatusFilter; label: string; icon: string; cls: string }[] = [
+  { f: 'all', label: 'Tất cả', icon: '📁', cls: 'text-gray-100' },
+  { f: 'doing', label: 'Đang chạy', icon: '⏳', cls: 'text-violet-200' },
+  { f: 'problem', label: 'Cần xử lý', icon: '⚠️', cls: 'text-amber-300' },
+  { f: 'half', label: 'Làm dở', icon: '⏸', cls: 'text-amber-200' },
+  { f: 'done', label: 'Hoàn thành', icon: '✅', cls: 'text-emerald-300' },
+  { f: 'new', label: 'Chưa chạy', icon: '🆕', cls: 'text-gray-300' },
+];
+
+/** Menu gom các thao tác quản lý ít dùng (dọn dẹp, thùng rác, xoá nhiều…). */
+function ManageMenu({ items }: { items: { label: string; hint?: string; onClick: () => void; hidden?: boolean }[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="whitespace-nowrap rounded-lg border border-white/10 px-3 py-2 text-sm text-gray-300 hover:border-white/20 hover:text-white"
+      >
+        🧰 Quản lý ▾
+      </button>
+      {open && (
+        <div className="absolute right-0 z-30 mt-1 w-72 overflow-hidden rounded-xl border border-white/10 bg-surface-2 py-1 shadow-xl">
+          {items.filter((i) => !i.hidden).map((i) => (
+            <button
+              key={i.label}
+              onClick={() => { setOpen(false); i.onClick(); }}
+              className="block w-full px-4 py-2 text-left hover:bg-white/5"
+            >
+              <span className="block text-sm text-gray-100">{i.label}</span>
+              {i.hint && <span className="block text-[11px] text-gray-500">{i.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function ProjectsPage() {
   const { data: projects, isLoading } = useProjects();
@@ -65,7 +117,20 @@ export default function ProjectsPage() {
   );
   // Tìm kiếm + lọc tình trạng + cách gom nhóm (theo ngày / theo lô) — như tool Cover nhạc.
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlFilter = searchParams.get('filter') as StatusFilter | null;
+  const [statusFilter, setStatusFilterState] = useState<StatusFilter>(
+    urlFilter && STATUS_FILTERS.some(([f]) => f === urlFilter) ? urlFilter : 'all');
+  // Link «Cần xử lý» ở thanh bên → /projects?filter=problem
+  useEffect(() => {
+    if (urlFilter && STATUS_FILTERS.some(([f]) => f === urlFilter)) setStatusFilterState(urlFilter);
+  }, [urlFilter]);
+  const setStatusFilter = (f: StatusFilter) => {
+    setStatusFilterState(f);
+    if (searchParams.get('filter')) setSearchParams({}, { replace: true });
+  };
+  const [welcome, setWelcome] = useState(() => localStorage.getItem(WELCOME_STORAGE) !== '1');
+  const attention = (projects ?? []).filter((p) => statusOf(progressOf(p.id)) === 'problem');
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
     localStorage.getItem(VIEW_MODE_STORAGE) === 'batch' ? 'batch' : 'date'
   );
@@ -168,40 +233,41 @@ export default function ProjectsPage() {
 
   return (
     <AppShell
-      title="Projects"
+      title="Dự án"
+      subtitle="Mỗi project = 1 video: nhạc → mix → ảnh → clip → video → nháp YouTube → Short."
       actions={
         <div className="flex flex-wrap justify-end gap-2">
-          <button
-            onClick={() => setShowCleanup(true)}
-            className="whitespace-nowrap rounded-lg bg-surface-2 px-4 py-2 text-sm text-gray-200 hover:bg-surface-2/70"
-            title="Quét & dọn dữ liệu thừa (mix cũ, file tạm, dữ liệu project đã xoá…)"
-          >
-            🧹 Dọn dữ liệu thừa
-          </button>
-          <button
-            onClick={() => setShowTrash(true)}
-            className="whitespace-nowrap rounded-lg bg-surface-2 px-4 py-2 text-sm text-gray-200 hover:bg-surface-2/70"
-            title={`Project đã xoá được giữ ${retentionDays} ngày — khôi phục hoặc xoá vĩnh viễn`}
-          >
-            🗑 Thùng rác{trashCount > 0 ? ` (${trashCount})` : ''}
-          </button>
-          {projects && projects.length > 0 && (
+          <ManageMenu
+            items={[
+              { label: `🗑 Thùng rác${trashCount > 0 ? ` (${trashCount})` : ''}`,
+                hint: `Project đã xoá được giữ ${retentionDays} ngày — khôi phục hoặc xoá vĩnh viễn`,
+                onClick: () => setShowTrash(true) },
+              { label: selectMode ? '✕ Thoát chế độ chọn nhiều' : '☑ Chọn nhiều project để xoá',
+                hint: 'Đánh dấu nhiều thẻ rồi chuyển vào Thùng rác một lần',
+                onClick: () => (selectMode ? exitSelectMode() : setSelectMode(true)),
+                hidden: !projects || projects.length === 0 },
+              { label: '🧹 Dọn dữ liệu thừa',
+                hint: 'Quét mix cũ, file tạm, dữ liệu project đã xoá… để giải phóng ổ đĩa',
+                onClick: () => setShowCleanup(true) },
+              { label: organize.isPending ? '📁 Đang sắp xếp thư mục…' : '📁 Sắp xếp thư mục theo tháng',
+                hint: 'Xếp thư mục trên máy thành media/<năm-tháng>/<ngày tên project (#id)>',
+                onClick: () => { if (!organize.isPending) { organize.reset(); setConfirmOrganize(true); } },
+                hidden: !projects || projects.length === 0 },
+            ]}
+          />
+          {selectMode && (
             <button
-              onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-              className={`whitespace-nowrap rounded-lg px-4 py-2 text-sm ${
-                selectMode
-                  ? 'bg-red-600/80 text-white hover:bg-red-600'
-                  : 'bg-surface-2 text-gray-200 hover:bg-surface-2/70'
-              }`}
+              onClick={exitSelectMode}
+              className="whitespace-nowrap rounded-lg bg-red-600/80 px-3 py-2 text-sm text-white hover:bg-red-600"
             >
-              {selectMode ? '✕ Thoát chọn' : '☑ Chọn nhiều để xoá'}
+              ✕ Thoát chọn
             </button>
           )}
           <button
             onClick={() => setShowForm(true)}
-            className="whitespace-nowrap rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover"
+            className="whitespace-nowrap rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent/20 hover:bg-accent-hover"
           >
-            + New Project
+            + Tạo project mới
           </button>
         </div>
       }
@@ -209,23 +275,24 @@ export default function ProjectsPage() {
       {batchKey && (
         <BatchProgressBar batchKey={batchKey} onDismiss={dismissBatch} />
       )}
-      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-gray-400">
-        {usage && (
-          <span>
-            💾 Dữ liệu project trên ổ đĩa: <b className="text-gray-200">{formatBytes(usage.total_bytes)}</b>
-          </span>
-        )}
-        {projects && projects.length > 0 && (
+      {welcome && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-accent/30 bg-accent/10 p-4">
+          <span className="text-2xl">👋</span>
+          <div className="min-w-0 flex-1 text-sm">
+            <p className="font-semibold text-white">Mới dùng lần đầu?</p>
+            <p className="text-gray-300">
+              Bấm <b>+ Tạo project mới</b> → điền ý tưởng → chọn <b>✨ FULL AUTO</b>. Tool tự làm nhạc,
+              video và lưu bản nháp YouTube. Xem <Link to="/guide" className="text-violet-200 underline">hướng dẫn 2 phút</Link>.
+            </p>
+          </div>
           <button
-            onClick={() => { organize.reset(); setConfirmOrganize(true); }}
-            disabled={organize.isPending}
-            className="rounded-lg bg-surface-2 px-3 py-1 text-xs text-gray-200 hover:bg-surface-2/70 disabled:opacity-50"
-            title="Xếp thư mục trên máy thành media/<năm-tháng>/<ngày tên project (#id)>"
+            onClick={() => { localStorage.setItem(WELCOME_STORAGE, '1'); setWelcome(false); }}
+            className="rounded-lg px-3 py-1.5 text-xs text-gray-400 hover:bg-white/10 hover:text-white"
           >
-            {organize.isPending ? '📁 Đang sắp xếp thư mục…' : '📁 Sắp xếp thư mục theo tháng'}
+            Đã hiểu, ẩn đi
           </button>
-        )}
-      </div>
+        </div>
+      )}
       {organize.error && (
         <p role="alert" className="mb-3 text-sm text-red-300">
           {(organize.error as any)?.response?.data?.detail ?? (organize.error as Error).message}
@@ -314,32 +381,100 @@ export default function ProjectsPage() {
         {deleteProject.data.warnings.map((warning: string) => <p key={warning}>{warning}</p>)}
       </div>}
       {isLoading ? (
-        <p className="text-gray-400">Loading…</p>
+        <p className="text-gray-400">Đang tải…</p>
       ) : !projects || projects.length === 0 ? (
-        <div className="mt-20 text-center text-gray-400">
-          <p className="mb-2 text-lg">No projects yet.</p>
-          <p className="text-sm">Create your first one to get started.</p>
+        <div className="mx-auto mt-12 max-w-lg rounded-2xl border border-white/5 bg-surface p-8 text-center">
+          <p className="mb-2 text-4xl">🎵</p>
+          <p className="mb-1 text-lg font-semibold text-white">Chưa có project nào</p>
+          <p className="mb-5 text-sm text-gray-400">
+            Mỗi project tạo ra 1 video nhạc thiền hoàn chỉnh. Chỉ cần nhập ý tưởng — tool lo phần còn lại.
+          </p>
+          <button
+            onClick={() => setShowForm(true)}
+            className="rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-white hover:bg-accent-hover"
+          >
+            + Tạo project đầu tiên
+          </button>
+          <p className="mt-4 text-xs text-gray-500">
+            Lần đầu dùng? Đọc <Link to="/guide" className="text-violet-300 hover:underline">🧭 Hướng dẫn</Link> trước để chuẩn bị đăng nhập.
+          </p>
         </div>
       ) : (
         <>
+        {/* Ô thống kê — bấm để lọc */}
+        <div className="mb-4 grid grid-cols-3 gap-2 md:grid-cols-6">
+          {TILES.map((t) => {
+            const active = statusFilter === t.f;
+            const n = statusCount(t.f);
+            return (
+              <button
+                key={t.f}
+                onClick={() => setStatusFilter(active && t.f !== 'all' ? 'all' : t.f)}
+                className={`rounded-xl border px-3 py-2.5 text-left transition ${
+                  active ? 'border-accent bg-accent/15' : 'border-white/5 bg-surface hover:border-white/15'
+                } ${t.f === 'problem' && n > 0 && !active ? 'border-amber-500/40' : ''}`}
+                title={`Lọc: ${t.label}`}
+              >
+                <span className={`block text-xl font-semibold tabular-nums ${t.cls}`}>{n}</span>
+                <span className="block truncate text-xs text-gray-400">{t.icon} {t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Việc cần bạn làm — nằm trên cùng để không bị sót */}
+        {attention.length > 0 && statusFilter !== 'problem' && (
+          <div className="mb-4 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-3">
+            <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-200">
+              ⚠️ {attention.length} project đang chờ bạn xử lý
+              <span className="text-xs font-normal text-amber-200/70">
+                — thường là đăng nhập hết hạn hoặc trang web hỏi xác minh. Mở project để xem.
+              </span>
+            </p>
+            <div className="space-y-1">
+              {attention.slice(0, 5).map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => navigate(`/projects/${p.id}`)}
+                  className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-white/5"
+                >
+                  <StatePill state={progressOf(p.id)?.state} />
+                  <span className="shrink-0 font-medium text-gray-100">{p.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-gray-400">
+                    {progressOf(p.id)?.summary}
+                  </span>
+                  <span className="shrink-0 text-xs text-amber-200">Mở →</span>
+                </button>
+              ))}
+              {attention.length > 5 && (
+                <button onClick={() => setStatusFilter('problem')}
+                        className="px-2 text-xs text-amber-200 hover:underline">
+                  Xem cả {attention.length} project →
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="🔍 Tìm tên project, nhạc cụ, thể loại, kênh, #id…"
-            className="w-full rounded-lg border border-white/10 bg-background px-3 py-1.5 text-sm text-white placeholder:text-gray-500 focus:border-accent focus:outline-none sm:w-72"
+            className="w-full rounded-lg border border-white/10 bg-background px-3 py-2 text-sm text-white placeholder:text-gray-500 focus:border-accent focus:outline-none sm:w-80"
           />
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-            className="rounded-lg border border-white/10 bg-background px-3 py-1.5 text-sm text-gray-200 focus:border-accent focus:outline-none"
-            title="Lọc theo tình trạng"
-          >
-            {STATUS_FILTERS.map(([f, label]) => (
-              <option key={f} value={f}>{label} ({statusCount(f)})</option>
-            ))}
-          </select>
+          {statusFilter !== 'all' && (
+            <button onClick={() => setStatusFilter('all')}
+                    className="rounded-lg bg-accent/15 px-3 py-1.5 text-xs text-violet-200 hover:bg-accent/25">
+              Đang lọc: {STATUS_FILTERS.find(([f]) => f === statusFilter)?.[1]} ✕
+            </button>
+          )}
+          {usage && (
+            <span className="text-xs text-gray-500" title="Tổng dữ liệu các project trên ổ đĩa">
+              💾 {formatBytes(usage.total_bytes)}
+            </span>
+          )}
           <div className="ml-auto flex rounded-lg border border-white/10 bg-background p-0.5">
             {([['date', '📅 Theo ngày'], ['batch', '📦 Theo lô']] as const).map(([m, label]) => (
               <button

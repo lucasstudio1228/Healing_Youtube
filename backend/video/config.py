@@ -1915,7 +1915,7 @@ class SunoConfig:
     source:              str  = "suno"          # 'local' (import tay) | 'suno'
     target_tracks:       int  = 15              # ĐÚNG 15 output cho mỗi project
     preset:              str  = "ambient"       # key trong SUNO_PRESETS
-    preferred_model:     str  = "v6"            # map tới mục 'v6' (Pro) ở ALL MODELS
+    preferred_model:     str  = "latest"        # bản chính mới nhất ở ALL MODELS (2026-12-15: v6.1)
     allow_model_fallback: bool = False          # False = không chấp nhận model khác
     instrumental:        bool = True            # True ⇒ để Lyrics TRỐNG (không có toggle)
     allow_bass:          bool = False           # không có UI switch → đưa vào Exclude styles

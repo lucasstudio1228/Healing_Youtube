@@ -16,6 +16,7 @@ import OwnClipsManager from "./OwnClipsManager";
 import type { VideoEffects, VideoFps, VideoSource } from "../../types";
 import { FinalVideoPlayer } from "./FinalVideoPlayer";
 import { apiErrorText, useChannelMappings } from "../../api/youtube";
+import Section from "../shared/Section";
 import { vndText, ChatGPTLoginPanel } from "../settings/ThumbnailAiSettings";
 
 function fmtDur(sec?: number | null): string {
@@ -27,17 +28,6 @@ function fmtDur(sec?: number | null): string {
   return h > 0
     ? `${h}h ${m}m ${ss}s`
     : `${m}m ${ss.toString().padStart(2, "0")}s`;
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="rounded-xl border border-white/5 bg-surface p-4">
-      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-400">
-        {title}
-      </h2>
-      {children}
-    </div>
-  );
 }
 
 function Stat({ label, value, ok }: { label: string; value: string; ok?: boolean }) {
@@ -195,7 +185,8 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
         onClose={() => setWatchFinal(false)}
       />
     )}
-    <Section title="Hồ sơ sáng tạo và bộ prompt">
+    <Section icon="🧬" title="Hồ sơ sáng tạo & bộ prompt" badge="Nâng cao" collapsible storageKey="video-profile"
+             summary="nhân vật, bối cảnh, prompt ảnh/clip">
       <p className="mb-3 text-sm text-gray-400">
         Một hồ sơ chung cho nhạc, nhân vật và bối cảnh. Tool viết <b>{p.image_count} prompt ảnh</b>
         {" "}(bìa · bảng phân tích nhân vật chính · bảng phân tích linh thú) và
@@ -250,7 +241,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
       {/* Cột trái: trạng thái + tiến độ */}
       <div className="space-y-4">
-        <Section title="Trạng thái media">
+        <Section icon="📦" title="Đã có gì">
           <div className="grid grid-cols-2 gap-2">
             <Stat label="Ảnh (bìa + 2 bảng)" value={`${st.image_count}/${p.image_count}`} ok={imagesDone} />
             <Stat label="Clip" value={`${st.clip_count}/${p.total_clips}`} ok={st.clip_count >= p.total_clips} />
@@ -287,7 +278,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
           )}
         </Section>
 
-        <Section title="Tiến độ">
+        <Section icon="📊" title="Tiến độ">
           {job ? (
             <div className="space-y-2">
               <div className="flex justify-between text-xs text-gray-400">
@@ -320,7 +311,8 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
           )}
         </Section>
 
-        <Section title="Theo dõi trình duyệt (Flow / Gemini / ChatGPT)">
+        <Section icon="🖥️" title="Theo dõi trình duyệt (Muse / Gemini / ChatGPT)" collapsible storageKey="video-browser"
+                 summary="xem trình duyệt đang làm gì">
           <p className="mb-3 text-xs text-gray-400">
             Mở đúng cửa sổ + profile tool dùng cho Flow / Gemini (Gemini = máy ảnh dự phòng) /
             ChatGPT (vẽ thumbnail) — xem tài khoản, tự đăng nhập hoặc kiểm tra cảnh báo. Tool
@@ -361,7 +353,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
         </Section>
 
         {(st.final_exists || st.thumbnail_path) && (
-          <Section title="Video hoàn chỉnh">
+          <Section icon="🎞️" title="Video hoàn chỉnh" highlight>
             {st.thumbnail_path && (
               <div className="mb-3">
                 <img
@@ -405,305 +397,38 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
         )}
       </div>
 
-      {/* Cột phải: thao tác */}
+      {/* Cột phải: thao tác — việc chính lên đầu, cài đặt chi tiết thu gọn */}
       <div className="space-y-4">
-        <Section title="Thông số">
-          <div className="flex flex-wrap gap-2 text-xs">
-            {[
-              `Model: ${p.model}`,
-              `Tỉ lệ ${p.aspect_ratio}`,
-              `${p.clip_seconds}s/clip`,
-              `${p.image_count} ảnh (bìa + ${p.cast_mode === "scenery" ? "bảng bối cảnh + bảng ánh sáng" : "2 bảng nhân vật"}) → ${p.total_clips} clip`,
-              `Shuffle T+${p.t_window}`,
-              `Fade ${p.blend_seconds}s · slow ${p.slow_speed}x`,
-              `${vSource === "ai" ? "🤖 Clip AI" : vSource === "own" ? "🎥 Video tự quay" : "🔀 AI + tự quay"} · ${vFps > 0 ? `${vFps}fps` : vFps === 0 ? "fps tự động" : "giữ video gốc"}`,
-            ].map((t) => (
-              <span key={t} className="rounded-full border border-white/10 bg-background px-2.5 py-1 text-gray-300">
-                {t}
-              </span>
-            ))}
-          </div>
-        </Section>
-
-        <Section title="Nguồn hình & hiệu ứng video final">
-          <VideoOptionsFields
-            source={vSource}
-            onSource={(v) => updateProject.mutate({ video_source: v })}
-            fps={vFps}
-            onFps={(v) => updateProject.mutate({ video_fps: v })}
-            effects={vEffects}
-            onEffects={(v) => updateProject.mutate({ video_effects: v })}
-            disabled={busy || updateProject.isPending}
-          />
-          <p className="mt-2 text-[11px] text-gray-500">
-            Lưu ngay khi chọn. Đổi xong bấm «Ghép video» để làm lại final — ảnh/clip đã có được giữ.
+        <Section icon="🎬" title="Tạo video" highlight>
+          <p className="mb-3 text-xs text-gray-500">
+            Đa số trường hợp chỉ cần bấm <b>Tạo toàn bộ video</b>. Nếu đã có bộ
+            ảnh ưng ý và chỉ muốn dựng lại phần video, dùng nút bên dưới — giữ
+            nguyên ảnh, chỉ làm lại clip rồi ghép.
           </p>
-          {vSource !== "ai" && (
-            <div className="mt-3 border-t border-white/10 pt-3">
-              <OwnClipsManager projectId={projectId} clips={st.own_clips ?? []} busy={busy} />
-            </div>
-          )}
-        </Section>
-
-        <Section title="Phong cách hình ảnh & video">
-          <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-            {styleList.length === 0 && (
-              <p className="text-xs text-gray-500">Đang tải danh sách phong cách…</p>
+          <div className="space-y-2">
+            <button className={`${primary} w-full`} disabled={busy}
+                    onClick={() => runAll.mutate(idea.trim() ? { idea: idea.trim() } : undefined)}>
+              ▶ Tạo toàn bộ video (ảnh → clip → ghép){idea.trim() ? " — theo ý tưởng" : ""}
+            </button>
+            <button className={`${ghost} w-full`} disabled={busy || !imagesDone || !hasAudio}
+                    onClick={() => {
+                      if (confirm(`Giữ nguyên ${p.image_count} ảnh đã có (bìa + 2 bảng nhân vật), tạo lại toàn bộ ${p.total_clips} clip rồi ghép video?`)) {
+                        rebuild.mutate({ mode: "restart" });
+                      }
+                    }}>
+              🎬 Tạo lại video từ ảnh đã có (giữ ảnh · clip → ghép)
+            </button>
+            {!hasAudio && (
+              <p className="text-xs text-yellow-300">
+                ⚠️ Cần có bản mix Audio trước khi dựng/ghép video.
+              </p>
             )}
-            {styleList.map((s) => {
-              const active = videoStyle === s.key;
-              return (
-                <button
-                  key={s.key}
-                  disabled={busy || updateProject.isPending}
-                  onClick={() => updateProject.mutate({ video_style: s.key })}
-                  className={`flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                    active
-                      ? "border-accent bg-accent/15 text-white"
-                      : "border-white/10 bg-background text-gray-300 hover:bg-white/5"
-                  }`}
-                >
-                  <span className="mt-0.5 text-lg leading-none">{s.icon}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5 text-sm font-semibold">
-                      <span>{active ? "●" : "○"}</span>
-                      {s.label}
-                      {fontData?.recipe?.look_styles?.includes(s.key) && (
-                        <span className="text-[10px] font-normal text-accent">
-                          (hợp phong cách kênh)
-                        </span>
-                      )}
-                    </span>
-                    <span className="mt-0.5 block text-[11px] text-gray-400">{s.desc}</span>
-                  </span>
-                </button>
-              );
-            })}
           </div>
-          <p className="mt-2 text-xs text-gray-500">
-            Cuộn để chọn phong cách. Lựa chọn này ép thẳng vào prompt tạo <b>ảnh</b> ({p.image_engine_label ?? "Muse.ai"})
-            và <b>video</b> ({p.clip_engine_label ?? "Flow/Veo"}). Đổi phong cách rồi bấm <b>Tạo lại từ đầu</b> để áp dụng
-            cho toàn bộ.
-          </p>
         </Section>
 
-        <Section title="Intro mở đầu video (00:00)">
-          <div className="grid grid-cols-2 gap-2">
-            {([
-              ["thumbnail", "🖼️ Thumbnail động", "Mặc định — mở đầu bằng chính ảnh thumbnail (chữ AI thiết kế), đẩy máy chậm rồi hoà tan vào clip đầu"],
-              ["font", "🔤 Chữ font có sẵn", "Tuỳ chọn — chồng tiêu đề bằng font máy lên clip đầu (kiểu cũ)"],
-            ] as const).map(([key, label, desc]) => {
-              const active = introMode === key;
-              return (
-                <button
-                  key={key}
-                  disabled={busy || updateProject.isPending}
-                  onClick={() => updateProject.mutate({ intro_mode: key })}
-                  className={`rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                    active
-                      ? "border-accent bg-accent/15 text-white"
-                      : "border-white/10 bg-background text-gray-300 hover:bg-white/5"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5 text-sm font-semibold">
-                    <span>{active ? "●" : "○"}</span>{label}
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-gray-400">{desc}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-2 text-xs text-gray-500">
-            Áp dụng ở lần <b>ghép video</b> kế tiếp. Ghép video luôn tạo thumbnail trước; nếu
-            chưa có thumbnail thì intro tự dùng chữ font.
-          </p>
-        </Section>
-
-        <Section title="Thumbnail — ảnh + chữ">
-          <p className="mb-2 text-xs text-gray-500">
-            <b>🤖 ChatGPT</b> (mặc định): ChatGPT web vẽ lại ảnh bìa kèm tiêu đề + dòng phụ theo
-            kiểu chữ của project — dùng tài khoản ChatGPT bạn đã đăng nhập, không tốn phí API.{" "}
-            <b>🎨 API</b>: model ảnh qua API (tốn phí). <b>🔤 Font</b>: vẽ chữ bằng font máy
-            (miễn phí). Không ghép lại video — {introMode === "thumbnail" && <>intro dùng thumbnail
-            nên bấm «Ghép video» để mở đầu bằng bản mới; </>}bấm «Đăng nháp YouTube» nếu muốn cập
-            nhật bản nháp.
-          </p>
-          <div className="mb-2 rounded-lg border border-emerald-500/20 bg-background px-3 py-2">
-            <ChatGPTLoginPanel compact />
-          </div>
-          {thumbAi && (
-            <div className="mb-2 rounded-lg border border-white/10 bg-background px-3 py-2 text-[11px] text-gray-400">
-              Máy vẽ khi ghép video:{" "}
-              <b className="text-gray-200">
-                {thumbAi.default_engine === "api" ? "API model ảnh"
-                  : thumbAi.default_engine === "pil" ? "Chữ font" : "ChatGPT web"}
-              </b>
-              {thumbAi.default_engine !== "pil" && (
-                <> · dự phòng API:{" "}
-                  {thumbAi.ai_active ? <b className="text-green-400">Bật</b>
-                    : <b>Tắt{!thumbAi.ai_ready && " (chưa có key)"}</b>}
-                </>
-              )}
-              <span className="block">
-                API: <b className="text-gray-200">{thumbAi.model_label}</b> · {aiPrice}
-              </span>
-              {thumbAi.last_ai && (
-                <span className="block">
-                  Bản AI gần nhất{thumbAi.last_ai.label ? ` (${thumbAi.last_ai.label})` : ""}:{" "}
-                  {new Date(thumbAi.last_ai.created_at).toLocaleString("vi-VN")}
-                  {" · "}{thumbAi.last_ai.attempts} lượt
-                  {thumbAi.last_ai.verified ? " · chữ đã kiểm tra khớp" : ""}
-                </span>
-              )}
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <button
-              className={primary}
-              disabled={busy || !hasCover || makeThumb.isPending}
-              onClick={() => makeThumb.mutate({ engine: "chatgpt" })}
-              title="Mở ChatGPT web (profile của tool) và vẽ thumbnail kèm chữ"
-            >
-              🤖 Tạo thumbnail bằng ChatGPT
-            </button>
-            <button
-              className={ghost}
-              disabled={busy || !hasCover || !thumbAi?.ai_ready || makeThumb.isPending}
-              onClick={makeAiThumbnail}
-              title={!thumbAi?.ai_ready ? "Chưa có key — mở ⚙️ Cài đặt → Thumbnail AI" : undefined}
-            >
-              🎨 Tạo bằng API (tốn phí)
-            </button>
-            <button
-              className={ghost}
-              disabled={busy || !hasCover || makeThumb.isPending}
-              onClick={() => makeThumb.mutate({ engine: "pil" })}
-            >
-              🔤 Vẽ lại chữ bằng font (miễn phí)
-            </button>
-          </div>
-          {!hasCover && (
-            <p className="mt-2 text-xs text-gray-500">Cần có ảnh bìa (ảnh 0) trước.</p>
-          )}
-          {hasCover && thumbAi && thumbAi.chatgpt_logged_in === false && (
-            <p className="mt-2 text-xs text-amber-300/80">
-              Chưa đăng nhập ChatGPT — bấm «🤖 Mở ChatGPT để đăng nhập» ở trên. Nếu bấm tạo khi
-              chưa đăng nhập, tool mở cửa sổ và chờ bạn tự đăng nhập (tối đa 10 phút).
-            </p>
-          )}
-          {makeThumb.error && (
-            <p className="mt-2 text-xs text-red-300">{apiErrorText(makeThumb.error)}</p>
-          )}
-        </Section>
-
-        <Section title="Font chữ thumbnail">
-          <p className="mb-2 text-xs text-gray-500">
-            Chữ trên <b>thumbnail</b>: ChatGPT (hoặc model ảnh) TỰ thiết kế — mỗi video một
-            kiểu chữ + một style thumbnail riêng. Font bên dưới dùng cho <b>đoạn intro</b> khi
-            chọn «🔤 Chữ font có sẵn», chữ hook <b>Short</b> và thumbnail dự phòng (PIL). Khoá 1 font tay → thumbnail
-            AI cũng vẽ theo đúng font đó. Áp dụng ở lần ghép video kế tiếp.
-          </p>
-          {fontData?.recipe && (
-            <div className="mb-2 rounded-lg border border-white/10 bg-background px-3 py-2 text-[11px] text-gray-400">
-              <div className="text-xs font-semibold text-gray-200">
-                {fontData.recipe.look_icon} Phong cách kênh: {fontData.recipe.look_label}
-              </div>
-              {fontData.recipe.ai_text && fontData.recipe.ai_lettering_label ? (
-                <>
-                  Thumbnail: <b>AI tự thiết kế chữ</b> — kiểu chữ{" "}
-                  <b>«{fontData.recipe.ai_lettering_label}»</b> · style{" "}
-                  <b>«{fontData.recipe.ai_design_label}»</b> · bố cục{" "}
-                  <b>{fontData.recipe.layout}</b> · chuyển cảnh{" "}
-                  <b>{fontData.recipe.transition}</b>
-                </>
-              ) : (
-                <>
-                  Chữ: <b>{fontData.recipe.layout}</b> · <b>{fontData.recipe.treatment}</b> · màu{" "}
-                  <b>{fontData.recipe.palette}</b> · chuyển cảnh <b>{fontData.recipe.transition}</b>
-                </>
-              )}
-              {fontData.recipe.subtitle && <> · dòng phụ «{fontData.recipe.subtitle}»</>}
-              {fontData.recipe.legacy && (
-                <span className="block text-amber-300/80">
-                  Ảnh bìa vẽ theo bố cục cũ (chừa trái) → chữ giữ bên trái; «Tạo lại từ đầu»
-                  để có bố cục mới.
-                </span>
-              )}
-            </div>
-          )}
-          <div className="grid max-h-[28rem] grid-cols-2 gap-2 overflow-y-auto pr-1">
-            {fontData?.recipe && (
-              <button
-                key="__auto"
-                disabled={setFont.isPending}
-                onClick={() => setFont.mutate("auto")}
-                className={`overflow-hidden rounded-lg border text-left transition-colors disabled:opacity-60 ${
-                  fontData.auto
-                    ? "border-accent ring-2 ring-accent"
-                    : "border-white/10 hover:border-white/30"
-                }`}
-              >
-                {fontData.auto_font && (
-                  <img
-                    src={thumbnailFontPreviewUrl(projectId, fontData.auto_font, bust)}
-                    alt="Mẫu font tự động"
-                    loading="lazy"
-                    className="aspect-video w-full bg-background object-cover"
-                  />
-                )}
-                <span className="block bg-background px-2 py-1.5">
-                  <span className="flex items-center gap-1 text-xs font-semibold text-gray-200">
-                    <span>{fontData.auto ? "●" : "○"}</span>
-                    🎲 Tự động theo kênh
-                  </span>
-                  <span className="block text-[11px] text-gray-500">
-                    Thumbnail: AI tự thiết kế chữ · intro/Short: font tự bốc hợp kênh, tránh lặp
-                  </span>
-                </span>
-              </button>
-            )}
-            {(fontData?.fonts ?? []).map((f) => {
-              const active = !fontData?.auto && fontData?.selected === f.key;
-              return (
-                <button
-                  key={f.key}
-                  disabled={setFont.isPending}
-                  onClick={() => setFont.mutate(f.key)}
-                  className={`overflow-hidden rounded-lg border text-left transition-colors disabled:opacity-60 ${
-                    active
-                      ? "border-accent ring-2 ring-accent"
-                      : "border-white/10 hover:border-white/30"
-                  }`}
-                >
-                  <img
-                    src={thumbnailFontPreviewUrl(projectId, f.key, bust)}
-                    alt={`Mẫu font ${f.label}`}
-                    loading="lazy"
-                    className="aspect-video w-full bg-background object-cover"
-                  />
-                  <span className="block bg-background px-2 py-1.5">
-                    <span className="flex items-center gap-1 text-xs font-semibold text-gray-200">
-                      <span>{active ? "●" : "○"}</span>
-                      {f.label}
-                      {fontData?.suggested?.includes(f.key) ? (
-                        <span className="text-[10px] font-normal text-accent">(hợp kênh)</span>
-                      ) : !fontData?.recipe && f.key === fontData?.default && (
-                        <span className="text-[10px] font-normal text-gray-500">(mặc định)</span>
-                      )}
-                    </span>
-                    <span className="block text-[11px] text-gray-500">{f.note}</span>
-                  </span>
-                </button>
-              );
-            })}
-            {!fontData && <p className="text-xs text-gray-500">Đang tải danh sách font…</p>}
-          </div>
-          {setFont.error && (
-            <p className="mt-2 text-xs text-red-300">{String(setFont.error as Error)}</p>
-          )}
-        </Section>
-
-        <Section title="Ý tưởng của bạn">
+        <Section icon="💡" title="Ý tưởng hình ảnh" collapsible storageKey="video-idea" defaultOpen
+                 summary={idea.trim() ? idea.trim().slice(0, 60) : "để trống = AI tự nghĩ theo nhạc"}
+                 hint="Không bắt buộc. Chọn kiểu cảnh và mô tả khung cảnh mong muốn; để trống thì AI tự nghĩ theo nhạc.">
           <div className="mb-2 grid grid-cols-2 gap-2">
             {([
               ["character_pet", "👤 Nhân vật + linh thú/thú nuôi", "Mặc định — nhân vật chính + bạn đồng hành đồng bộ xuyên suốt"],
@@ -816,34 +541,306 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
           </label>
         </Section>
 
-        <Section title="Tạo video (cách nhanh)">
-          <p className="mb-3 text-xs text-gray-500">
-            Đa số trường hợp chỉ cần bấm <b>Tạo toàn bộ video</b>. Nếu đã có bộ
-            ảnh ưng ý và chỉ muốn dựng lại phần video, dùng nút bên dưới — giữ
-            nguyên ảnh, chỉ làm lại clip rồi ghép.
-          </p>
-          <div className="space-y-2">
-            <button className={`${primary} w-full`} disabled={busy}
-                    onClick={() => runAll.mutate(idea.trim() ? { idea: idea.trim() } : undefined)}>
-              ▶ Tạo toàn bộ video (ảnh → clip → ghép){idea.trim() ? " — theo ý tưởng" : ""}
-            </button>
-            <button className={`${ghost} w-full`} disabled={busy || !imagesDone || !hasAudio}
-                    onClick={() => {
-                      if (confirm(`Giữ nguyên ${p.image_count} ảnh đã có (bìa + 2 bảng nhân vật), tạo lại toàn bộ ${p.total_clips} clip rồi ghép video?`)) {
-                        rebuild.mutate({ mode: "restart" });
-                      }
-                    }}>
-              🎬 Tạo lại video từ ảnh đã có (giữ ảnh · clip → ghép)
-            </button>
-            {!hasAudio && (
-              <p className="text-xs text-yellow-300">
-                ⚠️ Cần có bản mix Audio trước khi dựng/ghép video.
-              </p>
-            )}
+        <Section icon="📐" title="Thông số video" collapsible storageKey="video-params"
+                 summary={`${p.total_clips} clip · ${p.clip_seconds}s/clip · ${p.aspect_ratio}`}>
+          <div className="flex flex-wrap gap-2 text-xs">
+            {[
+              `Model: ${p.model}`,
+              `Tỉ lệ ${p.aspect_ratio}`,
+              `${p.clip_seconds}s/clip`,
+              `${p.image_count} ảnh (bìa + ${p.cast_mode === "scenery" ? "bảng bối cảnh + bảng ánh sáng" : "2 bảng nhân vật"}) → ${p.total_clips} clip`,
+              `Shuffle T+${p.t_window}`,
+              `Fade ${p.blend_seconds}s · slow ${p.slow_speed}x`,
+              `${vSource === "ai" ? "🤖 Clip AI" : vSource === "own" ? "🎥 Video tự quay" : "🔀 AI + tự quay"} · ${vFps > 0 ? `${vFps}fps` : vFps === 0 ? "fps tự động" : "giữ video gốc"}`,
+            ].map((t) => (
+              <span key={t} className="rounded-full border border-white/10 bg-background px-2.5 py-1 text-gray-300">
+                {t}
+              </span>
+            ))}
           </div>
         </Section>
 
-        <Section title="Chạy từng bước">
+        <Section icon="🎨" title="Nguồn hình & hiệu ứng" badge="Nâng cao" collapsible storageKey="video-source"
+                 summary={vSource === "ai" ? "Clip AI" : vSource === "own" ? "Video tự quay" : "AI + tự quay"}>
+          <VideoOptionsFields
+            source={vSource}
+            onSource={(v) => updateProject.mutate({ video_source: v })}
+            fps={vFps}
+            onFps={(v) => updateProject.mutate({ video_fps: v })}
+            effects={vEffects}
+            onEffects={(v) => updateProject.mutate({ video_effects: v })}
+            disabled={busy || updateProject.isPending}
+          />
+          <p className="mt-2 text-[11px] text-gray-500">
+            Lưu ngay khi chọn. Đổi xong bấm «Ghép video» để làm lại final — ảnh/clip đã có được giữ.
+          </p>
+          {vSource !== "ai" && (
+            <div className="mt-3 border-t border-white/10 pt-3">
+              <OwnClipsManager projectId={projectId} clips={st.own_clips ?? []} busy={busy} />
+            </div>
+          )}
+        </Section>
+
+        <Section icon="🖌️" title="Phong cách hình ảnh" badge="Nâng cao" collapsible storageKey="video-style">
+          <div className="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+            {styleList.length === 0 && (
+              <p className="text-xs text-gray-500">Đang tải danh sách phong cách…</p>
+            )}
+            {styleList.map((s) => {
+              const active = videoStyle === s.key;
+              return (
+                <button
+                  key={s.key}
+                  disabled={busy || updateProject.isPending}
+                  onClick={() => updateProject.mutate({ video_style: s.key })}
+                  className={`flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    active
+                      ? "border-accent bg-accent/15 text-white"
+                      : "border-white/10 bg-background text-gray-300 hover:bg-white/5"
+                  }`}
+                >
+                  <span className="mt-0.5 text-lg leading-none">{s.icon}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5 text-sm font-semibold">
+                      <span>{active ? "●" : "○"}</span>
+                      {s.label}
+                      {fontData?.recipe?.look_styles?.includes(s.key) && (
+                        <span className="text-[10px] font-normal text-accent">
+                          (hợp phong cách kênh)
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-gray-400">{s.desc}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-xs text-gray-500">
+            Cuộn để chọn phong cách. Lựa chọn này ép thẳng vào prompt tạo <b>ảnh</b> ({p.image_engine_label ?? "Muse.ai"})
+            và <b>video</b> ({p.clip_engine_label ?? "Flow/Veo"}). Đổi phong cách rồi bấm <b>Tạo lại từ đầu</b> để áp dụng
+            cho toàn bộ.
+          </p>
+        </Section>
+
+        <Section icon="🎬" title="Intro mở đầu (00:00)" badge="Nâng cao" collapsible storageKey="video-intro">
+          <div className="grid grid-cols-2 gap-2">
+            {([
+              ["thumbnail", "🖼️ Thumbnail động", "Mặc định — mở đầu bằng chính ảnh thumbnail (chữ AI thiết kế), đẩy máy chậm rồi hoà tan vào clip đầu"],
+              ["font", "🔤 Chữ font có sẵn", "Tuỳ chọn — chồng tiêu đề bằng font máy lên clip đầu (kiểu cũ)"],
+            ] as const).map(([key, label, desc]) => {
+              const active = introMode === key;
+              return (
+                <button
+                  key={key}
+                  disabled={busy || updateProject.isPending}
+                  onClick={() => updateProject.mutate({ intro_mode: key })}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    active
+                      ? "border-accent bg-accent/15 text-white"
+                      : "border-white/10 bg-background text-gray-300 hover:bg-white/5"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 text-sm font-semibold">
+                    <span>{active ? "●" : "○"}</span>{label}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-gray-400">{desc}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-2 text-xs text-gray-500">
+            Áp dụng ở lần <b>ghép video</b> kế tiếp. Ghép video luôn tạo thumbnail trước; nếu
+            chưa có thumbnail thì intro tự dùng chữ font.
+          </p>
+        </Section>
+
+        <Section icon="🖼️" title="Thumbnail — ảnh + chữ" collapsible storageKey="video-thumb">
+          <p className="mb-2 text-xs text-gray-500">
+            <b>🤖 ChatGPT</b> (mặc định): ChatGPT web vẽ lại ảnh bìa kèm tiêu đề + dòng phụ theo
+            kiểu chữ của project — dùng tài khoản ChatGPT bạn đã đăng nhập, không tốn phí API.{" "}
+            <b>🎨 API</b>: model ảnh qua API (tốn phí). <b>🔤 Font</b>: vẽ chữ bằng font máy
+            (miễn phí). Không ghép lại video — {introMode === "thumbnail" && <>intro dùng thumbnail
+            nên bấm «Ghép video» để mở đầu bằng bản mới; </>}bấm «Đăng nháp YouTube» nếu muốn cập
+            nhật bản nháp.
+          </p>
+          <div className="mb-2 rounded-lg border border-emerald-500/20 bg-background px-3 py-2">
+            <ChatGPTLoginPanel compact />
+          </div>
+          {thumbAi && (
+            <div className="mb-2 rounded-lg border border-white/10 bg-background px-3 py-2 text-[11px] text-gray-400">
+              Máy vẽ khi ghép video:{" "}
+              <b className="text-gray-200">
+                {thumbAi.default_engine === "api" ? "API model ảnh"
+                  : thumbAi.default_engine === "pil" ? "Chữ font" : "ChatGPT web"}
+              </b>
+              {thumbAi.default_engine !== "pil" && (
+                <> · dự phòng API:{" "}
+                  {thumbAi.ai_active ? <b className="text-green-400">Bật</b>
+                    : <b>Tắt{!thumbAi.ai_ready && " (chưa có key)"}</b>}
+                </>
+              )}
+              <span className="block">
+                API: <b className="text-gray-200">{thumbAi.model_label}</b> · {aiPrice}
+              </span>
+              {thumbAi.last_ai && (
+                <span className="block">
+                  Bản AI gần nhất{thumbAi.last_ai.label ? ` (${thumbAi.last_ai.label})` : ""}:{" "}
+                  {new Date(thumbAi.last_ai.created_at).toLocaleString("vi-VN")}
+                  {" · "}{thumbAi.last_ai.attempts} lượt
+                  {thumbAi.last_ai.verified ? " · chữ đã kiểm tra khớp" : ""}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              className={primary}
+              disabled={busy || !hasCover || makeThumb.isPending}
+              onClick={() => makeThumb.mutate({ engine: "chatgpt" })}
+              title="Mở ChatGPT web (profile của tool) và vẽ thumbnail kèm chữ"
+            >
+              🤖 Tạo thumbnail bằng ChatGPT
+            </button>
+            <button
+              className={ghost}
+              disabled={busy || !hasCover || !thumbAi?.ai_ready || makeThumb.isPending}
+              onClick={makeAiThumbnail}
+              title={!thumbAi?.ai_ready ? "Chưa có key — mở ⚙️ Cài đặt → Thumbnail AI" : undefined}
+            >
+              🎨 Tạo bằng API (tốn phí)
+            </button>
+            <button
+              className={ghost}
+              disabled={busy || !hasCover || makeThumb.isPending}
+              onClick={() => makeThumb.mutate({ engine: "pil" })}
+            >
+              🔤 Vẽ lại chữ bằng font (miễn phí)
+            </button>
+          </div>
+          {!hasCover && (
+            <p className="mt-2 text-xs text-gray-500">Cần có ảnh bìa (ảnh 0) trước.</p>
+          )}
+          {hasCover && thumbAi && thumbAi.chatgpt_logged_in === false && (
+            <p className="mt-2 text-xs text-amber-300/80">
+              Chưa đăng nhập ChatGPT — bấm «🤖 Mở ChatGPT để đăng nhập» ở trên. Nếu bấm tạo khi
+              chưa đăng nhập, tool mở cửa sổ và chờ bạn tự đăng nhập (tối đa 10 phút).
+            </p>
+          )}
+          {makeThumb.error && (
+            <p className="mt-2 text-xs text-red-300">{apiErrorText(makeThumb.error)}</p>
+          )}
+        </Section>
+
+        <Section icon="🔤" title="Font chữ thumbnail" badge="Nâng cao" collapsible storageKey="video-font">
+          <p className="mb-2 text-xs text-gray-500">
+            Chữ trên <b>thumbnail</b>: ChatGPT (hoặc model ảnh) TỰ thiết kế — mỗi video một
+            kiểu chữ + một style thumbnail riêng. Font bên dưới dùng cho <b>đoạn intro</b> khi
+            chọn «🔤 Chữ font có sẵn», chữ hook <b>Short</b> và thumbnail dự phòng (PIL). Khoá 1 font tay → thumbnail
+            AI cũng vẽ theo đúng font đó. Áp dụng ở lần ghép video kế tiếp.
+          </p>
+          {fontData?.recipe && (
+            <div className="mb-2 rounded-lg border border-white/10 bg-background px-3 py-2 text-[11px] text-gray-400">
+              <div className="text-xs font-semibold text-gray-200">
+                {fontData.recipe.look_icon} Phong cách kênh: {fontData.recipe.look_label}
+              </div>
+              {fontData.recipe.ai_text && fontData.recipe.ai_lettering_label ? (
+                <>
+                  Thumbnail: <b>AI tự thiết kế chữ</b> — kiểu chữ{" "}
+                  <b>«{fontData.recipe.ai_lettering_label}»</b> · style{" "}
+                  <b>«{fontData.recipe.ai_design_label}»</b> · bố cục{" "}
+                  <b>{fontData.recipe.layout}</b> · chuyển cảnh{" "}
+                  <b>{fontData.recipe.transition}</b>
+                </>
+              ) : (
+                <>
+                  Chữ: <b>{fontData.recipe.layout}</b> · <b>{fontData.recipe.treatment}</b> · màu{" "}
+                  <b>{fontData.recipe.palette}</b> · chuyển cảnh <b>{fontData.recipe.transition}</b>
+                </>
+              )}
+              {fontData.recipe.subtitle && <> · dòng phụ «{fontData.recipe.subtitle}»</>}
+              {fontData.recipe.legacy && (
+                <span className="block text-amber-300/80">
+                  Ảnh bìa vẽ theo bố cục cũ (chừa trái) → chữ giữ bên trái; «Tạo lại từ đầu»
+                  để có bố cục mới.
+                </span>
+              )}
+            </div>
+          )}
+          <div className="grid max-h-[28rem] grid-cols-2 gap-2 overflow-y-auto pr-1">
+            {fontData?.recipe && (
+              <button
+                key="__auto"
+                disabled={setFont.isPending}
+                onClick={() => setFont.mutate("auto")}
+                className={`overflow-hidden rounded-lg border text-left transition-colors disabled:opacity-60 ${
+                  fontData.auto
+                    ? "border-accent ring-2 ring-accent"
+                    : "border-white/10 hover:border-white/30"
+                }`}
+              >
+                {fontData.auto_font && (
+                  <img
+                    src={thumbnailFontPreviewUrl(projectId, fontData.auto_font, bust)}
+                    alt="Mẫu font tự động"
+                    loading="lazy"
+                    className="aspect-video w-full bg-background object-cover"
+                  />
+                )}
+                <span className="block bg-background px-2 py-1.5">
+                  <span className="flex items-center gap-1 text-xs font-semibold text-gray-200">
+                    <span>{fontData.auto ? "●" : "○"}</span>
+                    🎲 Tự động theo kênh
+                  </span>
+                  <span className="block text-[11px] text-gray-500">
+                    Thumbnail: AI tự thiết kế chữ · intro/Short: font tự bốc hợp kênh, tránh lặp
+                  </span>
+                </span>
+              </button>
+            )}
+            {(fontData?.fonts ?? []).map((f) => {
+              const active = !fontData?.auto && fontData?.selected === f.key;
+              return (
+                <button
+                  key={f.key}
+                  disabled={setFont.isPending}
+                  onClick={() => setFont.mutate(f.key)}
+                  className={`overflow-hidden rounded-lg border text-left transition-colors disabled:opacity-60 ${
+                    active
+                      ? "border-accent ring-2 ring-accent"
+                      : "border-white/10 hover:border-white/30"
+                  }`}
+                >
+                  <img
+                    src={thumbnailFontPreviewUrl(projectId, f.key, bust)}
+                    alt={`Mẫu font ${f.label}`}
+                    loading="lazy"
+                    className="aspect-video w-full bg-background object-cover"
+                  />
+                  <span className="block bg-background px-2 py-1.5">
+                    <span className="flex items-center gap-1 text-xs font-semibold text-gray-200">
+                      <span>{active ? "●" : "○"}</span>
+                      {f.label}
+                      {fontData?.suggested?.includes(f.key) ? (
+                        <span className="text-[10px] font-normal text-accent">(hợp kênh)</span>
+                      ) : !fontData?.recipe && f.key === fontData?.default && (
+                        <span className="text-[10px] font-normal text-gray-500">(mặc định)</span>
+                      )}
+                    </span>
+                    <span className="block text-[11px] text-gray-500">{f.note}</span>
+                  </span>
+                </button>
+              );
+            })}
+            {!fontData && <p className="text-xs text-gray-500">Đang tải danh sách font…</p>}
+          </div>
+          {setFont.error && (
+            <p className="mt-2 text-xs text-red-300">{String(setFont.error as Error)}</p>
+          )}
+        </Section>
+
+        <Section icon="🧩" title="Chạy từng bước" badge="Nâng cao" collapsible storageKey="video-steps"
+                 summary="làm lại / tạo tiếp từng phần">
           <p className="mb-3 text-xs text-gray-500">
             Dùng khi muốn kiểm soát từng phần hoặc tạo tiếp phần còn dở.
             <b> Tạo tiếp</b> = giữ cái đã có, làm phần còn thiếu rồi <b>chạy tiếp cả chu trình</b>
@@ -933,7 +930,8 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
           </div>
         </Section>
 
-        <Section title="Đăng nháp lên YouTube (qua GPMLogin)">
+        <Section icon="📤" title="Đăng nháp lên YouTube" collapsible defaultOpen storageKey="video-youtube"
+                 summary="chỉ lưu bản nháp, không công khai">
           <p className="mb-3 text-xs text-gray-500">
             Sau khi có <code className="text-gray-400">final.mp4</code>, tool mở đúng
             profile GPMLogin của <b>kênh YouTube</b> chọn bên dưới,
@@ -1106,10 +1104,10 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
           )}
         </Section>
 
-        <Section title="Lưu ý">
+        <Section icon="🛡️" title="Lưu ý" collapsible storageKey="video-notes">
           <ul className="list-disc space-y-1 pl-4 text-xs text-gray-500">
             <li>Lần đầu, cửa sổ trình duyệt sẽ mở ra để bạn <b>tự đăng nhập Gemini & Flow</b> (session được lưu lại).</li>
-            <li>Automation Gemini/Flow là best-effort — nếu báo lỗi "không tìm thấy selector", cập nhật trong <code className="text-gray-400">backend/video/config.py</code>.</li>
+            <li>Tự động hoá trình duyệt (Muse/Gemini/ChatGPT) là best-effort — nếu báo lỗi "không tìm thấy selector", cập nhật trong <code className="text-gray-400">backend/video/config.py</code>.</li>
             <li>Chỉ chạy 1 tác vụ video tại một thời điểm.</li>
             <li>Đăng YouTube cần bật <b>Local API</b> trong GPMLogin và mỗi profile đã đăng nhập sẵn kênh. Thêm kênh ở ⚙️ Settings, chọn kênh cho project ở mục «Đăng nháp YouTube».</li>
           </ul>
@@ -1119,7 +1117,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
 
       {/* Gallery: xem trước + tạo lại từng ảnh/clip lẻ */}
       {imageIndices.length > 0 && (
-        <Section title={`Ảnh đã tạo — ${imageIndices.length}/${p.image_count} (bấm 🔄 để tạo lại 1 ảnh)`}>
+        <Section icon="🖼️" title={`Ảnh đã tạo — ${imageIndices.length}/${p.image_count} (bấm 🔄 để tạo lại 1 ảnh)`}>
           <p className="mb-3 text-xs text-gray-500">
             Ảnh <b>0</b> chỉ dùng làm thumbnail (tạo một lần). Ảnh <b>1</b> và <b>2</b> là hai bảng
             phân tích nhân vật — cả hai được nạp làm nguyên liệu cho <b>mọi</b> clip, nên sửa chúng
@@ -1157,7 +1155,7 @@ export default function VideoPanel({ projectId }: { projectId: number }) {
       )}
 
       {clipIndices.length > 0 && (
-        <Section title={`Clip đã tạo — ${clipIndices.length}/${p.total_clips} (bấm 🔄 để tạo lại 1 clip)`}>
+        <Section icon="🎥" title={`Clip đã tạo — ${clipIndices.length}/${p.total_clips} (bấm 🔄 để tạo lại 1 clip)`}>
           <p className="mb-3 text-xs text-gray-500">
             Mỗi clip đều nạp cùng hai bảng nhân vật (ảnh 1 + ảnh 2), chỉ khác prompt bối cảnh —
             nên tạo lại 1 clip lẻ chạy được ngay, không cần làm lại cả bộ.

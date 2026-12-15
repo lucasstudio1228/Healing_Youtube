@@ -142,7 +142,7 @@ class ResolveTests(unittest.TestCase):
 class PatchMixTests(unittest.TestCase):
     """Vá mix: đoạn TRƯỚC bài được thay phải giống HỆT bản cũ."""
 
-    def test_prefix_identical_and_hard_cut(self):
+    def test_prefix_identical_and_no_cut(self):
         from backend import core_bridge
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
@@ -177,10 +177,84 @@ class PatchMixTests(unittest.TestCase):
             np.testing.assert_array_equal(x_old[:b_start], x_new[:b_start])
             self.assertFalse(np.array_equal(x_old[b_start:b_start + sr],
                                             x_new[b_start:b_start + sr]))
-            self.assertLessEqual(len(x_new), len(x_old))       # cắt theo bản cũ
+            # Bài thay ngắn hơn 4 s → mix ngắn hơn ~4 s, KHÔNG cắt bài cuối.
+            self.assertAlmostEqual(len(x_old) - len(x_new), 4 * sr, delta=sr // 10)
             ninfo = json.loads((d / "new" / "mix_info.json").read_text())
             self.assertEqual([e["name"] for e in ninfo["tracks"]],
                              ["A", "B", "C", "A2"])            # giữ tên đoạn
+            # Bài thay DÀI hơn (50 s) → bài cuối vẫn phát TRỌN (2026-12-10),
+            # mix dài hơn bản cũ thay vì bị cắt ở độ dài cũ.
+            m = song(5, sec=50)
+            longer = core_bridge.run_patch_mix_job(
+                3, cb, [a, m, c, a], ["A", "B", "C", "A2"], str(d / "long"),
+                3.0, sr, 32, str(db), old["total_duration_seconds"])
+            x_long, _ = sf.read(str(d / "long" / "mix.wav"))
+            self.assertAlmostEqual(len(x_long) - len(x_old), 20 * sr, delta=sr // 10)
+            linfo = json.loads((d / "long" / "mix_info.json").read_text())
+            last = linfo["tracks"][-1]
+            self.assertAlmostEqual(len(x_long) / sr - last["start_seconds"],
+                                   30.0, delta=0.2)             # A trọn 30 s
+            self.assertGreater(longer["total_duration_seconds"],
+                               old["total_duration_seconds"])
+
+
+class PatchNoCutTests(unittest.TestCase):
+    """2026-12-10: bài cuối luôn phát trọn → video theo độ dài nhạc mới."""
+
+    def _final(self, d):
+        final = d / "final.mp4"
+        final.write_bytes(b"x")
+        return final
+
+    def test_length_change_reassembles_video(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            final = self._final(d)
+            wav = d / "mix.wav"
+            wav.write_bytes(b"x")
+            lens = {str(final): 2779.0, str(wav): 2854.0}
+            with patch.object(vconfig, "final_dir", return_value=d),                     patch("backend.video.assembler.probe_duration",
+                          side_effect=lambda q: lens[str(q)]),                     patch("backend.video.service.step_assemble",
+                          return_value={"duration": 2854.0}) as asm,                     patch.object(mix_patch.subprocess, "run") as run:
+                out = mix_patch.replace_final_audio(7, lambda *a, **k: None,
+                                                    str(wav), "P", 2779.0)
+            asm.assert_called_once()
+            self.assertEqual(asm.call_args.args[2], str(wav))
+            run.assert_not_called()                 # không remux -shortest
+            self.assertTrue(out["reassembled"])
+
+    def test_same_length_keeps_fast_remux(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            final = self._final(d)
+            wav = d / "mix.wav"
+            wav.write_bytes(b"x")
+
+            def fake_run(cmd, **k):
+                Path(cmd[-1]).write_bytes(b"y")
+                return type("R", (), {"returncode": 0, "stderr": ""})()
+            with patch.object(vconfig, "final_dir", return_value=d),                     patch("backend.video.assembler.probe_duration",
+                          return_value=2779.0),                     patch("backend.video.service.step_assemble") as asm,                     patch.object(mix_patch.subprocess, "run",
+                                 side_effect=fake_run) as run:
+                mix_patch.replace_final_audio(7, lambda *a, **k: None,
+                                              str(wav), "P", 2779.0)
+            asm.assert_not_called()
+            run.assert_called_once()
+            self.assertEqual(final.read_bytes(), b"y")
+
+    def test_replacement_gets_slot_title(self):
+        from backend import core_bridge
+        from backend.video import track_titles
+        with tempfile.TemporaryDirectory() as t:
+            folder = Path(t) / "suno_tracks"
+            folder.mkdir()
+            track_titles.assign(folder, {"old.wav": "Quiet Harbor"})
+            seq = [str(folder / "old.wav"), str(folder / "new.wav")]
+            core_bridge._carry_titles(seq, [{"name": "Quiet Harbor"},
+                                            {"name": "Lantern Steps"}])
+            self.assertEqual(track_titles.read_sidecar(folder),
+                             {"old.wav": "Quiet Harbor",
+                              "new.wav": "Lantern Steps"})
 
 
 class FakeDriver:

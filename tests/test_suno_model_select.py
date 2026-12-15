@@ -182,3 +182,57 @@ class SunoModelSelectTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+ROWS_V61 = [
+    ("Create Custom Model\nBeta\nCreate a model based on your uploads (100 Credits)", None),
+    ("Bamboo Flute v1", "false"),
+    ("v6.1\nPro\nOur newest model.", "false"),
+    ("v6\nPro\nPowerful. Versatile. Refined.", "false"),
+    ("v6-wild\nPro\nBest for experimental ideas.", "false"),
+    ("v6-mini\nA free, more efficient version of premium v6 models.", "false"),
+]
+
+
+class SunoLatestModelTests(SunoModelSelectTests):
+    """2026-12-15: Suno ra v6.1 Pro → 'latest' (và 'v6' mặc định cũ) chọn bản
+    chính MỚI NHẤT, không bao giờ wild/mini/custom."""
+    def setUp(self):
+        super().setUp()
+        p = patch(f"{__name__}.ROWS", ROWS_V61)
+        p.start()
+        self.addCleanup(p.stop)
+
+    # Các test kế thừa giả định 'v6' là mới nhất → không áp dụng ở đây.
+    test_switches_back_to_v6_from_wild = None
+    test_v6_already_selected_clicks_nothing = None
+    test_never_offers_create_custom_model_row = None
+    test_custom_model_selected_switches_to_v6 = None
+    test_missing_button_still_refuses_wrong_model = None
+    test_reads_selection_from_aria_selected = None
+
+    def test_old_default_v6_upgrades_to_v61(self):
+        page = FakeModelPage(selected="v6")
+        self.assertEqual(self._driver(page).select_model("v6"), "v6.1")
+        self.assertEqual(page.clicked, ["v6.1"])
+
+    def test_latest_from_wild(self):
+        page = FakeModelPage(selected="v6-wild")
+        self.assertEqual(self._driver(page).select_model("latest"), "v6.1")
+
+    def test_latest_already_selected(self):
+        page = FakeModelPage(selected="v6.1")
+        self.assertEqual(self._driver(page).select_model(""), "v6.1")
+        self.assertEqual(page.clicked, [])
+
+    def test_explicit_name_with_pro_suffix(self):
+        page = FakeModelPage(selected="v6")
+        self.assertEqual(self._driver(page).select_model("v6.1 Pro"), "v6.1")
+
+    def test_explicit_wild_still_pinned(self):
+        page = FakeModelPage(selected="v6.1")
+        self.assertEqual(self._driver(page).select_model("v6-wild"), "v6-wild")
+
+    def test_version_ordering(self):
+        self.assertEqual(SunoDriver._latest_name(
+            ["v6", "v6.10", "v6.9", "v6-wild", "Bamboo v7", "v5.5"]), "v6.10")

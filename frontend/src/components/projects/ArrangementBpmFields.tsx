@@ -24,6 +24,8 @@ const GENRE_VI: Record<string, string> = {
   ambient: 'Ambient',
   spa: 'Spa / thư giãn',
   lofi: 'Lofi',
+  focus: 'Focus',
+  relaxing: 'Relaxing',
   cafe: 'Cafe jazz / bossa',
   orchestral: 'Dàn nhạc giao hưởng',
 };

@@ -235,8 +235,10 @@ class PlanTests(unittest.TestCase):
             self.assertLessEqual(len(p["styles"]), 1000)
             self.assertIn("Harmony across the orchestra:", p["styles"])
             self.assertIn("Purely instrumental, no vocals.", p["styles"])
-            self.assertIn("background", p["shortened"])
-            self.assertNotIn("Background, very quiet:", p["styles"])
+            # Thẻ giai điệu (2026-12-15) ngắn hơn câu melody gốc → nhiều lượt vừa
+            # luôn; lượt nào phải rút thì bỏ NGUYÊN câu, không cắt giữa chừng.
+            if "background" in p.get("shortened", ()):
+                self.assertNotIn("Background, very quiet:", p["styles"])
         # Bản 1 nhạc cụ vẫn vừa → không bỏ câu nào.
         single = sp.build_suno_prompt_plan(styles, excl, 5, music_style="Cafe",
                                            instrument="Piano", bpm=81)

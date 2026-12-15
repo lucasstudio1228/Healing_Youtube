@@ -267,7 +267,7 @@ class SunoBatch(SQLModel, table=True):
 
     # ── Snapshot cấu hình lúc Start (JSON) — để resume dùng đúng tham số ──
     preset: str = "relaxing_flute"
-    model: str = "v6"
+    model: str = "latest"
     target_tracks: int = 15
     config_json: str = "{}"                      # SunoConfig + styles/exclusions đã gửi
 

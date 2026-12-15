@@ -26,7 +26,7 @@ export interface CreationSettings {
 
 // Khớp SunoConfig (backend/video/config.py) + mặc định Mix.
 export const DEFAULT_CREATION_SETTINGS: CreationSettings = {
-  model: 'v6',
+  model: 'latest',
   targetTracks: 15,
   durMin: 180,
   durMax: 300,
@@ -59,7 +59,7 @@ export const SR_LABEL = (sr: number) => (sr ? `${sr} Hz` : 'Auto (gốc cao nh�
 
 export function toSunoSettings(s: CreationSettings): ProjectSunoSettings {
   return {
-    preferred_model: s.model.trim() || 'v6',
+    preferred_model: s.model.trim() || 'latest',
     target_tracks: tracksForDuration(s.mixDuration, s.crossfade),
     preferred_duration_seconds_min: Math.min(s.durMin, s.durMax),
     preferred_duration_seconds_max: Math.max(s.durMin, s.durMax),
@@ -136,7 +136,8 @@ export default function CreationSettingsFields({
             <input
               className={inp}
               value={value.model}
-              placeholder="v6"
+              placeholder="latest"
+              title="latest = model mới nhất của Suno (hiện là v6.1 Pro). Gõ tên cụ thể (vd v6.1, v6-wild) để khoá model."
               onChange={(e) => set({ model: e.target.value })}
             />
           </label>

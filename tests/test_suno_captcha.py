@@ -413,6 +413,10 @@ class BatchStopTests(unittest.TestCase):
         self.assertFalse(bsvc._needs_human(
             ss.WAITING_FOR_HUMAN, "Mới có 13/15 WAV hợp lệ — bấm Resume"))
         self.assertFalse(bsvc._needs_human(ss.UI_CHANGED, "x"))
+        # …nhưng driver khẳng định Suno đổi giao diện → dừng lô (2026-12-14)
+        self.assertTrue(bsvc._needs_human(
+            ss.UI_CHANGED, "Suno ở phase UI_CHANGED — Không thấy hàng 'Max Mode' "
+            "trong More Options (Suno đổi giao diện — đã lưu chẩn đoán)."))
 
 
 if __name__ == "__main__":

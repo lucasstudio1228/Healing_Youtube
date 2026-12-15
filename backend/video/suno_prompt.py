@@ -365,7 +365,18 @@ def fresh_track_prompt(cfg: dict, slot_idx: int, avoid) -> Optional[dict]:
     seen = {_prompt_key(x) for x in avoid}
     seen |= {_prompt_key(it.get("styles")) for it in plan}
     base, excl = cfg.get("styles"), cfg.get("exclusions")
-    if base and excl and not cfg.get("prompt_plan_v1"):
+    direct = str(cfg.get("prompt_engine") or "").startswith("producer-direct")
+    if direct:
+        # Plan do ChatGPT web viết trọn (2026-12-15): dùng prompt DỰ PHÒNG ChatGPT đã
+        # viết sẵn cùng lúc (đúng nhạc cụ của lượt) — không ghép thẻ biến tấu của code.
+        for sp in cfg.get("spare_prompts") or []:
+            if want and (sp.get("instrument") or "") != want:
+                continue
+            if _prompt_key(sp.get("styles")) in seen:
+                continue
+            return {"styles": sp["styles"], "exclusions": sp["exclusions"],
+                    "variant": 500 + int(sp.get("spare") or 0)}
+    if base and excl and not cfg.get("prompt_plan_v1") and not direct:
         ctx = cfg.get("creative_context") or {}
         try:
             big = build_suno_prompt_plan(
@@ -415,6 +426,8 @@ def fresh_track_prompt(cfg: dict, slot_idx: int, avoid) -> Optional[dict]:
     m = _BPM_RE.search(src)
     b0 = int(m.group(1)) if m else 0
     rng = (max(30, b0 - 6), b0 + 6) if b0 else (SLEEP_BPM_MIN, SLEEP_BPM_MAX)
+    if direct and cfg.get("bpm_range"):
+        rng = tuple(int(x) for x in cfg["bpm_range"][:2])   # vd Relaxing 62–68
     for k in range(1, 60):
         idx = slot_idx + 3 * k
         st, _ = _vary_tempo_key(src, idx, rng)
@@ -687,6 +700,7 @@ _NOTE_INDEX = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4,
 _BPM_RE = re.compile(r"(\d{2,3})\s*BPM", re.I)
 _KEY_RE = re.compile(r"\b([A-G][#b]?)(\s+(?:major|minor|dorian|mixolydian|"
                      r"aeolian|lydian|pentatonic)\b)", re.I)
+_MINOR_MODE_RE = re.compile(r"minor|aeolian|dorian|phrygian", re.I)
 _PROG_RE = re.compile(r"((?:Chord progression|Harmony (?:on|across) the [^:.]+):\s*)([^.(]+)",
                       re.I)
 _CHORD_RE = re.compile(r"\b([A-G][#b]?)((?:maj|min|m|sus|add|dim|aug|\d)*)"
@@ -722,7 +736,7 @@ def _vary_tempo_key(styles: str, idx: int,
         notes.append(f"{'slow ' if bpm < 80 else ''}{bpm} BPM")
     k = _KEY_RE.search(styles)
     base_i = _NOTE_INDEX.get(k.group(1)[:1].upper() + k.group(1)[1:]) if k else None
-    minor = bool(k) and "minor" in k.group(2).lower()
+    minor = bool(k) and bool(_MINOR_MODE_RE.search(k.group(2)))
     tonics = _MINOR_TONICS if minor else _KEY_TONICS
     target = tonics[idx % len(tonics)]
     if k and target and base_i is not None:
@@ -743,7 +757,6 @@ _CARRIES_RE = re.compile(r"The ([^.:]+?) alone carries the melody:")
 _HARMONY_ON_RE = re.compile(r"Harmony on the [^:.]+:\s*([^.(]+)")
 _HARMONY_ANY_RE = re.compile(r"(?:Chord progression|Harmony (?:on|across) the [^:.]+):\s*([^.(]+)")
 _HARMONY_DRONE_RE = re.compile(r"Harmony: a single faint low drone beneath the [^.]+")
-_MINOR_MODE_RE = re.compile(r"minor|aeolian|dorian|phrygian", re.I)
 _T_LEAD, _T_CARRY, _T_HARM = "@@1@@", "@@2@@", "@@3@@"
 
 
@@ -849,6 +862,94 @@ def _accents_not_excluded(accents, exclusions: str) -> tuple:
                                       or re.search(r"\b(?:brush\w*|cymbal\w*)\b", a, re.I))))
 
 
+# ---- Thẻ biến tấu từng lượt Create (2026-12-15) ---------------------------
+# Cùng 1 Styles gốc → Suno ra bài giống nhau ~80% dù đã đổi BPM/giọng: nó gần
+# như không "nghe" được dời giọng hay 1 câu motif cuối prompt. Nay MỖI lượt thay
+# hẳn nội dung thân prompt: câu giai điệu, vòng hợp âm (họ khác, dựng đúng giọng),
+# cấu trúc bài, kiểu đệm, âm vực, nhịp phách và cảnh gợi hình. Chu kỳ 7/6/5/5/4/3
+# nguyên tố cùng nhau → 2 lượt liền nhau khác nhau ở MỌI mục.
+_MELODY_CARDS = (
+    "slow stepwise phrases that rise gently and settle back home",
+    "long sustained notes connected by small soft steps",
+    "a short simple motif repeated with tiny changes each time",
+    "gently rolling phrases in an even, flowing rhythm",
+    "a question-and-answer pair of calm phrases",
+    "wide, open intervals played slowly with lots of space",
+    "a lullaby-like descending line that keeps returning",
+)
+_STRUCTURE_CARDS = (
+    "soft intro, main theme, a gentle second theme, theme returns, long fade",
+    "theme stated plainly, then varied with new turns each time, quiet ending",
+    "two contrasting calm sections alternating A-B-A-B, soft close",
+    "starts almost still, slowly blossoms into fuller harmony, settles back to stillness",
+    "a short intro motif grows into a long singing melody, then a quiet coda",
+    "through-composed, the melody keeps unfolding without repeating, gentle fade",
+)
+_TEXTURE_CHORDS = (
+    "flowing broken-chord arpeggios under the {short} melody",
+    "soft sustained chords under the {short} melody",
+    "sparse single {short} notes with long natural decay",
+    "a gentle repeating {short} ostinato beneath the tune",
+    "the {short} melody doubled in octaves, very soft",
+)
+_TEXTURE_MONO = (
+    "long legato {short} breaths",
+    "short gentle {short} phrases with breathing pauses",
+    "lightly ornamented {short} phrases",
+    "slow echoing call-and-response {short} phrases",
+    "smooth rising and falling {short} lines",
+)
+_REGISTER_CARDS = ("in a warm low register", "in the middle register",
+                   "in a bright upper register", "moving from low to high register")
+_METER_BEATLESS = ("in 4/4", "in a 3/4 waltz feel", "in a 6/8 lilting feel")
+_METER_BEAT = ("in 4/4", "in a 4/4 half-time feel", "in a 12/8 shuffle feel")
+# Họ vòng hợp âm: (độ lệch nửa cung so với chủ âm, bậc) — dựng theo giọng thật.
+_PROG_MAJOR = (("I", "V", "vi", "IV"), ("I", "vi", "IV", "V"), ("IV", "I", "V", "vi"),
+               ("I", "IV", "vi", "V"), ("vi", "IV", "I", "V"), ("I", "ii", "IV", "I"))
+_PROG_MINOR = (("i", "VI", "III", "VII"), ("i", "iv", "VI", "v"), ("i", "VII", "VI", "VII"),
+               ("VI", "VII", "i", "i"), ("i", "III", "iv", "VI"))
+_DEG_SEMIS = {"I": 0, "ii": 2, "iii": 4, "IV": 5, "V": 7, "vi": 9,
+              "i": 0, "III": 3, "iv": 5, "v": 7, "VI": 8, "VII": 10}
+_QUAL_SOFT = {"I": "add9", "ii": "m", "iii": "m", "IV": "add9", "V": "", "vi": "m",
+              "i": "m", "III": "", "iv": "m", "v": "m", "VI": "", "VII": ""}
+_QUAL_JAZZ = {"I": "maj7", "ii": "m7", "iii": "m7", "IV": "maj7", "V": "7", "vi": "m7",
+              "i": "m9", "III": "maj7", "iv": "m7", "v": "m7", "VI": "maj7", "VII": "7"}
+_MELODY_CLAUSE_RE = re.compile(r"(carries the melody[^:.]*:\s*)([^.]+)")
+_STRUCTURE_SENT_RE = re.compile(r"(Structure:\s*)([^.]+)")
+_SIG_MELODIC_RE = re.compile(r"(Signature:\s*)[^;.]+;\s*")
+
+
+def _card_progression(styles: str, idx: int, jazzy: bool) -> str:
+    """Vòng hợp âm của họ thứ idx, dựng trong giọng đang ghi ở Styles."""
+    k = _KEY_RE.search(styles)
+    if not k:
+        return ""
+    tonic = k.group(1)[:1].upper() + k.group(1)[1:]
+    if tonic not in _NOTE_INDEX:
+        return ""
+    minor = bool(_MINOR_MODE_RE.search(k.group(2)))
+    flats = "b" in tonic[1:] or tonic in (_FLAT_MINOR if minor else _FLAT_MAJOR)
+    fams = _PROG_MINOR if minor else _PROG_MAJOR
+    qual = _QUAL_JAZZ if jazzy else _QUAL_SOFT
+    return " – ".join(_transpose_note(tonic, _DEG_SEMIS[d], flats) + qual[d]
+                      for d in fams[idx % len(fams)])
+
+
+def _apply_cards(styles: str, idx: int, jazzy: bool) -> str:
+    """Thay câu giai điệu / vòng hợp âm / cấu trúc trong Styles bằng thẻ lượt idx.
+    Câu Signature bỏ vế giai điệu (giữ vế âm sắc) để không kéo mọi bài về 1 motif."""
+    styles = _MELODY_CLAUSE_RE.sub(
+        lambda m: m.group(1) + _MELODY_CARDS[idx % len(_MELODY_CARDS)], styles, count=1)
+    if _PROG_RE.search(styles):
+        prog = _card_progression(styles, idx, jazzy)
+        if prog:
+            styles = _PROG_RE.sub(lambda m: m.group(1) + prog + " ", styles, count=1)
+            styles = re.sub(r"\s+\.", ".", styles)
+    styles = _STRUCTURE_SENT_RE.sub(
+        lambda m: m.group(1) + _STRUCTURE_CARDS[idx % len(_STRUCTURE_CARDS)], styles, count=1)
+    return _SIG_MELODIC_RE.sub(r"\1", styles, count=1)
+
+
 def build_suno_prompt_plan(styles: str, exclusions: str, count: int,
                            music_style: str = "", instrument: str = "", *,
                            arrangement: str = "single", rotation=None,
@@ -873,6 +974,8 @@ def build_suno_prompt_plan(styles: str, exclusions: str, count: int,
     bpm_range = genre["bpm"] if genre else (SLEEP_BPM_MIN, SLEEP_BPM_MAX)
     offsets = _TEMPO_OFFSETS
     bpm = int(bpm or 0)
+    if not bpm and genre and genre.get("bpm_center"):
+        bpm = int(genre["bpm_center"])      # vd Relaxing: đều ~65 BPM (±3)
     if bpm:
         bpm_range, offsets = (max(30, bpm - 3), bpm + 3), _FIXED_BPM_OFFSETS
         styles = _BPM_RE.sub(f"{bpm} BPM", styles, count=1)
@@ -899,24 +1002,35 @@ def build_suno_prompt_plan(styles: str, exclusions: str, count: int,
     # Styles đã mang không khí tươi vui / năng lượng (thường từ ý tưởng Style của
     # người dùng) → không gắn đuôi «sleep-ready» ngược ý (2026-12-03).
     lively = (bpm or sum(bpm_range) // 2) >= 95 or bool(_LIVELY_RE.search(styles))
-    mood_tail = ("gentle but lively, cozy" if lively else
+    mood_tail = (genre["mood_tail"] if genre and genre.get("mood_tail") else
+                 "gentle but lively, cozy" if lively else
                  "calm, unhurried, cozy" if genre and not genre["beatless"]
                  else "calm, unhurried, sleep-ready")
     dynamics = ("very soft dynamics", "soft even dynamics", "soft gently receding dynamics",
                 "whisper-soft attack", "soft rounded articulation")
+    beatless = genre["beatless"] if genre else True
+    jazzy = not beatless          # lofi / cafe: hợp âm 7/9; còn lại: hợp âm trong, add9
+    meters = _METER_BEATLESS if beatless else _METER_BEAT
+    scenes = tuple(genre.get("scenes") or ()) if genre else ()
     plan = []
     for idx in range(int(count)):
         v_styles, v_excl, v_spec, short, label = variants[idx % len(variants)]
         accents = (_accents_not_excluded(music_spec.accents_for(base_accents, v_spec), v_excl)
                    or _accents_not_excluded(_ACCENTS, v_excl) or _ACCENTS)
         varied, tempo_note = _vary_tempo_key(v_styles, idx, bpm_range, offsets)
+        varied = _apply_cards(varied, idx, jazzy)
         accent = accents[idx % len(accents)]
         tail = (f"{', ' + tempo_note if tempo_note else ''}; "
                 f"{accent} far in the background; {mood_tail}.")
-        variation = (f"{_TRACK_MOTIFS[idx % 5].format(short=short)}; "
-                     f"{_TRACK_ARCS[(idx // 5) % 5]}; "
-                     f"{dynamics[(idx // 25) % 5]}{tail}")
-        compact = f"{_TRACK_MOTIFS[idx % 5].format(short=short)}{tail}"
+        mono = v_spec is not None and not music_spec.plays_chords(v_spec)
+        texture = ((_TEXTURE_MONO if mono else _TEXTURE_CHORDS)[idx % 5]
+                   .format(short=short))
+        texture = texture[:1].upper() + texture[1:]
+        variation = (f"{texture} {_REGISTER_CARDS[idx % len(_REGISTER_CARDS)]}; "
+                     f"{meters[idx % len(meters)]}"
+                     f"{'; evoking ' + scenes[idx % len(scenes)] if scenes else ''}; "
+                     f"{dynamics[(idx // 5) % 5]}{tail}")
+        compact = f"{texture}; {meters[idx % len(meters)]}{tail}"
         combined, variation, dropped = _fit_plan_styles(varied, variation, compact,
                                                         tail.lstrip(", ;"))
         item = {"request": idx + 1, "styles": combined,

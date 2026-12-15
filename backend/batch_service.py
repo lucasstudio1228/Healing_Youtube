@@ -83,8 +83,14 @@ _HARD_STOP = {
 def _needs_human(phase: Optional[str], detail: str) -> bool:
     """Chặn cần người: phase cứng, hoặc Suno đòi CAPTCHA (WAITING_FOR_HUMAN kèm
     chữ CAPTCHA — sản phẩm kế cũng sẽ bị đòi, tool không tự giải)."""
-    return phase in _HARD_STOP or (phase == suno_service.WAITING_FOR_HUMAN
-                                   and "captcha" in (detail or "").lower())
+    d = (detail or "").lower()
+    return (phase in _HARD_STOP
+            or (phase == suno_service.WAITING_FOR_HUMAN and "captcha" in d)
+            # Driver khẳng định Suno ĐỔI GIAO DIỆN (vd. mất hàng Max Mode): sản
+            # phẩm nào cũng hỏng y hệt, mỗi lần thử lại còn giữ trình duyệt 15
+            # phút (lô #93, 2026-12-14) → dừng lô. UI_CHANGED khác (trang tải
+            # chậm…) vẫn tự thử lại.
+            or (phase == suno_service.UI_CHANGED and "đổi giao diện" in d))
 # Số lần TỰ resume 1 sản phẩm trước khi bỏ qua nó và chạy sản phẩm kế.
 _MAX_RETRY_PER_PRODUCT = 2
 
@@ -580,6 +586,17 @@ def _chain_busy() -> bool:
             or qc_autofix.is_active())
 
 
+def _failed_suno_job(pid: int, since: float) -> Optional[str]:
+    """Dòng lỗi đầu của job Suno đã FAILED (kết thúc sau `since`), ngược lại None."""
+    job = video_job_manager.get(pid)
+    if job is None or job.kind != "suno" or job.status != "failed":
+        return None
+    if (job.finished_at or job.started_at or 0) < since:
+        return None
+    err = (job.error or "").strip().splitlines()
+    return (err[0] if err else "không rõ lỗi")[:300]
+
+
 def _account_block(pid: int) -> Optional[str]:
     """Lỗi của job Video gần nhất nếu đó là chặn ở mức tài khoản, ngược lại None."""
     job = video_job_manager.get(pid)
@@ -692,6 +709,7 @@ def _await_product_chain(batch_key: str, pid: int,
       • "cancelled" — người dùng huỷ lô.
     """
     start = time.monotonic()
+    wall_start = time.time() - 120     # job submit ngay TRƯỚC khi gọi hàm này
     idle_streak = 0
 
     # Job vừa submit cần vài giây mới vào worker — đừng chấm "rảnh" ngay.
@@ -721,6 +739,13 @@ def _await_product_chain(batch_key: str, pid: int,
             return ("blocked", f"Suno ở phase {phase} — {msg}", phase)
         if phase == suno_service.CANCELLED and both_idle:
             return ("cancelled", "batch Suno đã bị huỷ", phase)
+        # Job Suno hỏng TRƯỚC khi kịp ghi phase (vd. khoá batch, lỗi lúc viết
+        # prompt) → phase vẫn PREFLIGHT, không thuộc _BLOCKING → trước đây lô
+        # đứng chờ tới 12 giờ (2026-12-14 lô #93). Chốt «blocked» để thử lại.
+        if both_idle and phase not in _TERMINAL_OK:
+            fail = _failed_suno_job(pid, wall_start)
+            if fail:
+                return ("blocked", f"Job Suno lỗi — {fail}", phase)
 
         if both_idle and _suno_done(batch):
             idle_streak += 1
