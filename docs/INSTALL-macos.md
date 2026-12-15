@@ -130,7 +130,8 @@ Lần đầu rà soát bài, thư viện tự tải `Cnn14_mAP=0.431.pth` (~300 
 
 ## 7. Cập nhật / gỡ cài đặt
 
-- **Cập nhật:** tự động mỗi lần chạy `start_mac.command` (chỉ nhánh `main`, không ghi đè file bạn đã sửa). Thư viện mới nếu có: chạy lại `bash install_mac.command` (an toàn khi chạy lại).
+- **Cập nhật:** tự động mỗi lần chạy `start_mac.command` (chỉ nhánh `main`, không ghi đè file bạn đã sửa).
+- **Cập nhật ngay:** đóng tool rồi double-click **`update_mac.command`** (hoặc `bash update_mac.command`). Script tải bản mới và cài thư viện nếu cần. Nếu thư viện vẫn lỗi: chạy lại `bash install_mac.command` (an toàn khi chạy lại).
 - **Gỡ cài đặt:** tắt tool → xoá thư mục `~/Healing_Youtube`. Sao lưu trước `data/`, `media/`, `.env` nếu muốn giữ.
 
 ---

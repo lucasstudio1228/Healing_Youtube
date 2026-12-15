@@ -22,7 +22,9 @@ def _g(cwd: Path, *args: str) -> str:
 
 
 @unittest.skipUnless(HAS_GIT, "cần git")
-class UpdaterTests(unittest.TestCase):
+class _RepoBase(unittest.TestCase):
+    """Repo «GitHub» (bare) + máy phát triển + máy người dùng."""
+
     def setUp(self):
         d = TemporaryDirectory()
         self.addCleanup(d.cleanup)
@@ -51,6 +53,9 @@ class UpdaterTests(unittest.TestCase):
         _g(self.dev, "commit", "-q", "-m", msg)
         _g(self.dev, "push", "-q", "origin", "main")
 
+
+@unittest.skipUnless(HAS_GIT, "cần git")
+class UpdaterTests(_RepoBase):
     def test_up_to_date(self):
         st = updater.status(self.user, do_fetch=True)
         self.assertEqual(st["mode"], "git")
@@ -173,6 +178,61 @@ class UpdaterTests(unittest.TestCase):
         res = updater.apply_update(self.user, log=self.logs.append)
         self.assertFalse(res["updated"])
         self.assertIn("khác", res["skipped"])
+
+
+@unittest.skipUnless(HAS_GIT, "cần git")
+class ManualUpdateTests(_RepoBase):
+    """update.bat / update_mac.command → updater.py --manual."""
+
+    def _manual(self, running=None):
+        seq = list(running or [[]])
+        def fake(_root):
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+        with patch.object(updater, "running_here", side_effect=fake):
+            return updater.manual_update(self.user, log=self.logs.append, poll=0)
+
+    def test_manual_updates_and_reports_version(self):
+        (self.dev / "app.py").write_text("v = 3\n")
+        self._commit_push("Manual three")
+        self.assertEqual(self._manual(), 0)
+        self.assertEqual((self.user / "app.py").read_text(), "v = 3\n")
+        text = "\n".join(self.logs)
+        self.assertIn("Đã cập nhật lên bản", text)
+        self.assertIn("Manual three", text)
+        self.assertIn("Bản đang dùng", text)
+
+    def test_manual_waits_until_tool_closed(self):
+        (self.dev / "app.py").write_text("v = 4\n")
+        self._commit_push("Four")
+        rc = self._manual(running=[["MashupMusicTool.exe"], ["python.exe"], []])
+        self.assertEqual(rc, 0)
+        self.assertIn("ĐÓNG tool", self.logs[0])
+        self.assertTrue(any("đã đóng" in l for l in self.logs))
+        self.assertEqual((self.user / "app.py").read_text(), "v = 4\n")
+
+    def test_manual_up_to_date_is_success(self):
+        self.assertEqual(self._manual(), 0)
+        self.assertTrue(any("mới nhất" in l for l in self.logs))
+
+    def test_manual_local_edit_kept_and_explained(self):
+        (self.dev / "app.py").write_text("v = 5\n")
+        self._commit_push("Five")
+        (self.user / "app.py").write_text("v = mine\n")
+        self.assertEqual(self._manual(), 1)
+        self.assertEqual((self.user / "app.py").read_text(), "v = mine\n")
+        self.assertTrue(any("git checkout" in l for l in self.logs))
+
+    def test_running_here_ignores_detection_errors(self):
+        with patch.object(updater, "_windows_procs_under", side_effect=OSError("x")), \
+             patch.object(updater, "_posix_procs_under", side_effect=OSError("x")):
+            self.assertEqual(updater.running_here(self.user), [])
+
+    def test_running_here_skips_own_process(self):
+        import os
+        fake = [(os.getpid(), "python.exe"), (999999, "MashupMusicTool.exe")]
+        with patch.object(updater, "_windows_procs_under", return_value=fake), \
+             patch.object(updater, "_posix_procs_under", return_value=fake):
+            self.assertEqual(updater.running_here(self.user), ["MashupMusicTool.exe"])
 
 
 class AppUpdateRouterTests(unittest.TestCase):

@@ -17,6 +17,8 @@ Dòng lệnh:
   python updater.py --status [--fetch]   in trạng thái (JSON)
   python updater.py --auto               cập nhật nếu bật tự động (JSON lines)
   python updater.py --apply              cập nhật ngay (JSON lines)
+  python updater.py --manual             cập nhật tay (update.bat / update_mac.command):
+                                         chờ đóng tool, cập nhật, in kết quả dễ đọc
 """
 from __future__ import annotations
 
@@ -421,6 +423,95 @@ def run_pending_post(root: Path, log: Log) -> dict | None:
     return res
 
 
+# ── cập nhật tay (update.bat / update_mac.command) ──────────────────────────
+def _windows_procs_under(root: Path) -> list[tuple[int, str]]:
+    ps = ("$r = $env:MM_UPDATE_ROOT.TrimEnd('\\') + '\\'; "
+          "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+          "$_.ExecutablePath.StartsWith($r, [StringComparison]::OrdinalIgnoreCase) } | "
+          "ForEach-Object { '{0}|{1}' -f $_.ProcessId, $_.Name }")
+    env = {**os.environ, "MM_UPDATE_ROOT": str(root)}
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=env, timeout=60, creationflags=CREATE_NO_WINDOW)
+    out = []
+    for line in r.stdout.splitlines():
+        pid, _, name = line.strip().partition("|")
+        if pid.isdigit():
+            out.append((int(pid), name))
+    return out
+
+
+def _posix_procs_under(root: Path) -> list[tuple[int, str]]:
+    """macOS/Linux: backend = «uvicorn backend.main:app» có thư mục làm việc = root."""
+    r = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True,
+                       timeout=30)
+    out = []
+    for line in r.stdout.splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        if not pid.isdigit() or "backend.main:app" not in cmd:
+            continue
+        cwd = subprocess.run(["lsof", "-a", "-d", "cwd", "-p", pid, "-Fn"],
+                             capture_output=True, text=True, timeout=30).stdout
+        if any(l[1:] == str(root) for l in cwd.splitlines() if l.startswith("n")):
+            out.append((int(pid), "backend"))
+    return out
+
+
+def running_here(root: Path = ROOT) -> list[str]:
+    """Tiến trình tool đang chạy TỪ CHÍNH thư mục này (exe / backend) — trừ bản thân
+    lệnh cập nhật. Lỗi dò tìm → coi như không có (không chặn cập nhật)."""
+    root = root.resolve()
+    skip = {os.getpid(), os.getppid()}
+    try:
+        procs = _windows_procs_under(root) if os.name == "nt" else _posix_procs_under(root)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted({name for pid, name in procs if pid not in skip})
+
+
+def manual_update(root: Path = ROOT, log: Log = print, poll: float = 2.0) -> int:
+    """Cập nhật khi người dùng tự bấm update.bat: chờ đóng tool → kéo bản mới →
+    cài thư viện nếu đổi → in kết quả. Trả 0 nếu đã là bản mới nhất sau khi chạy."""
+    procs = running_here(root)
+    if procs:
+        log("Tool đang mở (" + ", ".join(procs) + "). Hãy ĐÓNG tool (cửa sổ tool / "
+            "cửa sổ start.bat) — cập nhật sẽ tự bắt đầu ngay sau đó. Ctrl+C để huỷ.")
+        while procs:
+            time.sleep(poll)
+            procs = running_here(root)
+        log("Tool đã đóng — bắt đầu cập nhật.")
+    cleanup_old_exes(root)
+    try:
+        run_pending_post(root, log)
+    except Exception:                          # noqa: BLE001
+        pass
+    res = apply_update(root, log=log)
+    ok = False
+    if res.get("updated"):
+        to = res.get("to") or {}
+        log(f"✅ Đã cập nhật lên bản {to.get('short', '')} "
+            f"({(to.get('date') or '')[:10]}): {to.get('subject', '')}")
+        for note in (res.get("notes") or [])[:10]:
+            log(f"   • {note}")
+        post = res.get("post") or {}
+        if post and not post.get("ok", True):
+            log("⚠️ Cài thư viện mới chưa xong — chạy lại install.bat "
+                "(hoặc bash install_mac.command trên Mac).")
+        ok = True
+    else:
+        reason = res.get("skipped") or res.get("error") or "Không cập nhật."
+        ok = "mới nhất" in reason
+        log(("✅ " if ok else "⚠️ ") + reason)
+        dirty = (res.get("status") or {}).get("dirty") or []
+        if dirty:
+            log("   Muốn lấy bản mới: sao lưu rồi hoàn tác các file đã sửa "
+                "(git checkout -- <file>), sau đó chạy lại update.")
+    cur = _commit_info(root, "HEAD") if (root / ".git").exists() else {}
+    if cur:
+        log(f"Bản đang dùng: {cur['short']} ({cur['date'][:10]}) — {cur['subject']}")
+    return 0 if ok else 1
+
+
 _TEXT = {"on": False}
 
 
@@ -450,6 +541,12 @@ def main(argv: list[str]) -> int:
     if "--status" in argv:
         _emit(status(root, do_fetch="--fetch" in argv))
         return 0
+    if "--manual" in argv:
+        try:
+            return manual_update(root, log=lambda m: print(f"[update] {m}", flush=True))
+        except KeyboardInterrupt:
+            print("[update] Đã huỷ — chưa cập nhật gì.", flush=True)
+            return 1
     if "--auto" in argv or "--apply" in argv:
         cleanup_old_exes(root)
         try:

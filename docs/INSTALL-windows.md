@@ -153,7 +153,9 @@ Chỉ cần khi bạn sửa `launcher.py`:
 
 ## 7. Cập nhật / gỡ cài đặt
 
-- **Cập nhật:** tự động mỗi lần mở tool. Có thể bấm tay trong **⚙️ Cài đặt → Cập nhật phần mềm**.
+- **Cập nhật:** tự động mỗi lần mở tool.
+- **Cập nhật ngay:** đóng tool rồi double-click **`update.bat`**. Script tải bản mới, cài thư viện nếu cần, rồi báo phiên bản. Nếu tool đang mở, script chờ bạn đóng. Dữ liệu được giữ nguyên.
+- Hoặc bấm trong **⚙️ Cài đặt → Cập nhật phần mềm**.
 - Thư viện Python mới (nếu có) được cài ở lần mở kế tiếp. Cũng có thể chạy lại `install.bat` — script an toàn khi chạy lại.
 - **Gỡ cài đặt:** tắt tool rồi xoá thư mục `Healing_Youtube`.
   - Muốn giữ dữ liệu thì sao lưu trước: `data\` (CSDL, cấu hình), `media\` (nhạc / ảnh / video), `.env`.

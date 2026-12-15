@@ -105,6 +105,21 @@ kéo bản mới từ nhánh `main` của repo này:
 - Không ghi đè file bạn đã sửa tay.
 - Bỏ qua nếu bạn đang ở nhánh khác `main`.
 
+**Cập nhật ngay bằng 1 cú double-click:**
+
+| Máy | File |
+|---|---|
+| Windows | **`update.bat`** |
+| macOS | **`update_mac.command`** |
+
+Script tự làm:
+1. Chờ bạn đóng tool (nếu đang mở).
+2. Tải bản mới nhất.
+3. Cài thư viện mới nếu cần.
+4. Báo phiên bản đang dùng.
+
+Dữ liệu (`data/`, `media/`, `.env`, đăng nhập trình duyệt) được giữ nguyên. Máy chưa có Git thì `update.bat` gợi ý cài (bằng winget).
+
 Bạn cũng có thể kiểm tra cập nhật trong **⚙️ Cài đặt → Cập nhật phần mềm**.
 
 Tắt tự cập nhật: đặt biến môi trường `MM_NO_AUTO_UPDATE=1`.

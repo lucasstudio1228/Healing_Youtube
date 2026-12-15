@@ -118,6 +118,7 @@ export default function GuidePage() {
             <p><b className="text-gray-200">Muốn dừng giữa chừng?</b><br />Thanh dưới đáy / trong project có ⏸ Tạm dừng (chạy tiếp được) và ✕ Huỷ. Phần đã làm luôn được giữ lại.</p>
             <p><b className="text-gray-200">Lỡ xoá project?</b><br />Project vào 🗑 Thùng rác 7 ngày, khôi phục được (menu «Quản lý» ở trang Dự án).</p>
             <p><b className="text-gray-200">Trình duyệt không hiện ra?</b><br />Tool chạy trình duyệt ẩn để không làm phiền. Bấm 🖥 Trình duyệt để hiện. Khi cần bạn, tool tự bật popup.</p>
+            <p><b className="text-gray-200">Cập nhật tool lên bản mới thế nào?</b><br />Tool tự cập nhật mỗi lần mở. Muốn cập nhật ngay: đóng tool rồi double-click <b>update.bat</b> (Mac: <b>update_mac.command</b>) trong thư mục tool — dữ liệu, project và đăng nhập được giữ nguyên.</p>
             <p><b className="text-gray-200">Tool có tự đăng video công khai không?</b><br />Không. Tool chỉ lưu <b>bản nháp</b>; xuất bản luôn do bạn tự bấm trên YouTube Studio.</p>
           </div>
         </Section>
