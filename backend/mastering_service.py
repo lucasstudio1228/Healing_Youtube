@@ -19,6 +19,14 @@ Khác Cover:
     hoặc đổi thông số (chữ ký cấu hình lưu trong <tên>_master.json).
   • Lỗi master (thiếu ffmpeg, file hỏng…) KHÔNG làm hỏng Mix — bài đó dùng file
     gốc như cũ (vẫn được cân bằng âm lượng).
+
+2026-12-15 — PREMASTER tự động (backend/premaster.py, khối "premaster" trong
+master_config): trước chuỗi ffmpeg, mỗi bài được đo + làm sạch theo PROJECT:
+de-clip (adeclip, khi có clip) → notch đỉnh phổ hẹp do model AI → khớp tone về
+trung vị project → dynamic EQ chói/fizz/shimmer → giảm hiss đoạn lặng → low-pass
+mềm 19 kHz. Khi bật premaster: bỏ 3 EQ tĩnh (đã có khớp tone), loudnorm pass 2
+thay bằng gain TUYẾN TÍNH đúng LUFS (không rơi về chế độ dynamic của loudnorm),
+rồi limiter TRUE-PEAK 4× (-1 dBTP) bằng Python + đo kiểm lại (LUFS, dBTP).
 """
 from __future__ import annotations
 
@@ -37,6 +45,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
+
+from backend import premaster as pm
 from backend.database import DATA_DIR
 
 CONFIG_FILE = DATA_DIR / "master_config.json"
@@ -58,6 +69,7 @@ DEFAULT_CONFIG: dict = {
     "compressor": {"threshold_db": -18, "attack_ms": 20, "release_ms": 200},
     "loudnorm": {"true_peak_db": -1.0, "lra": 11},
     "true_peak_margin_db": 0.3,
+    "premaster": copy.deepcopy(pm.DEFAULT_PREMASTER),
     "presets": {
         "natural": {"lufs": -14, "ratio": 2, "note": "Cân bằng, chuẩn YouTube"},
         "dynamic": {"lufs": -16, "ratio": 1.5, "note": "Giữ dynamic, ít nén (thiền/healing)"},
@@ -67,7 +79,7 @@ DEFAULT_CONFIG: dict = {
 
 # Khoá thông số ảnh hưởng tới âm thanh bản master → đổi là master lại.
 _SIGNATURE_KEYS = ("highpass_hz", "eq_mud", "eq_harsh", "high_shelf", "mono_bass",
-                   "compressor", "loudnorm", "true_peak_margin_db")
+                   "compressor", "loudnorm", "true_peak_margin_db", "premaster")
 
 Log = Callable[[str], None]
 _locks: dict[str, threading.Lock] = {}
@@ -130,10 +142,16 @@ def target_lufs(cfg: dict | None = None, fallback: float = -16.0) -> float:
         return fallback
 
 
+def premaster_on(cfg: dict) -> bool:
+    return bool(pm.merged_config(cfg).get("enabled", True))
+
+
 def signature(cfg: dict, preset_name: str, preset: dict) -> str:
+    vals = {k: cfg.get(k) for k in _SIGNATURE_KEYS}
+    vals["premaster"] = (pm.config_signature(pm.merged_config(cfg))
+                         if premaster_on(cfg) else None)
     raw = json.dumps({"preset": preset_name, "lufs": preset.get("lufs"),
-                      "ratio": preset.get("ratio"),
-                      **{k: cfg.get(k) for k in _SIGNATURE_KEYS}}, sort_keys=True)
+                      "ratio": preset.get("ratio"), **vals}, sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
@@ -160,21 +178,26 @@ def _num(v) -> str:
     return f"{float(v):g}"
 
 
-def build_filter(cfg: dict, preset: dict, loudnorm: str) -> str:
-    """filter_complex: [0:a] → … → [out]. ``loudnorm`` = tham số sau «loudnorm=»."""
+def build_filter(cfg: dict, preset: dict, loudnorm: str | None,
+                 static_eq: bool = True, gain_db: float | None = None) -> str:
+    """filter_complex: [0:a] → … → [out]. ``loudnorm`` = tham số sau «loudnorm=».
+    static_eq=False (premaster đã khớp tone): bỏ 3 EQ tĩnh. gain_db (premaster
+    pass 2): thay loudnorm bằng volume tuyến tính chính xác."""
     mud, harsh, shelf = cfg["eq_mud"], cfg["eq_harsh"], cfg["high_shelf"]
     comp = cfg["compressor"]
-    pre = ",".join([
-        "aformat=channel_layouts=stereo",
-        f"highpass=f={_num(cfg['highpass_hz'])}",
-        f"equalizer=f={_num(mud['freq_hz'])}:t=q:w={_num(mud['width_q'])}:g={_num(mud['gain_db'])}",
-        f"equalizer=f={_num(harsh['freq_hz'])}:t=q:w={_num(harsh['width_q'])}"
-        f":g={_num(harsh['gain_db'])}",
-        f"highshelf=f={_num(shelf['freq_hz'])}:g={_num(shelf['gain_db'])}",
-    ])
+    parts = ["aformat=channel_layouts=stereo", f"highpass=f={_num(cfg['highpass_hz'])}"]
+    if static_eq:
+        parts += [
+            f"equalizer=f={_num(mud['freq_hz'])}:t=q:w={_num(mud['width_q'])}"
+            f":g={_num(mud['gain_db'])}",
+            f"equalizer=f={_num(harsh['freq_hz'])}:t=q:w={_num(harsh['width_q'])}"
+            f":g={_num(harsh['gain_db'])}",
+            f"highshelf=f={_num(shelf['freq_hz'])}:g={_num(shelf['gain_db'])}",
+        ]
+    pre = ",".join(parts)
     post = (f"acompressor=threshold={_num(comp['threshold_db'])}dB:ratio={_num(preset['ratio'])}"
-            f":attack={_num(comp['attack_ms'])}:release={_num(comp['release_ms'])}"
-            f",loudnorm={loudnorm}")
+            f":attack={_num(comp['attack_ms'])}:release={_num(comp['release_ms'])}")
+    post += f",volume={gain_db:.4f}dB" if gain_db is not None else f",loudnorm={loudnorm}"
     mono = cfg.get("mono_bass") or {}
     if not mono.get("enabled", True):
         return f"[0:a]{pre},{post}[out]"
@@ -291,16 +314,123 @@ def _lock_for(src: Path) -> threading.Lock:
 
 
 # ── master 1 file ─────────────────────────────────────────────────────────
-def master_file(src: Path, cfg: dict | None = None, force: bool = False) -> dict:
+def master_file(src: Path, cfg: dict | None = None, force: bool = False,
+                prep: dict | None = None) -> dict:
     """Master 1 file → {"status": done|cached|failed, "path", "before", "after", ...}.
-    KHÔNG raise: lỗi → status failed + "error" (Mix dùng file gốc)."""
+    KHÔNG raise: lỗi → status failed + "error" (Mix dùng file gốc).
+    prep = {"stats", "plan"} của premaster (master_many tính theo cả project);
+    thiếu → tự đo riêng bài này (tham chiếu tone lấy từ mastered/_tone_ref.json nếu có)."""
     src = Path(src)
     cfg = cfg or load_config()
     with _lock_for(src):
-        return _master_file(src, cfg, force)
+        return _master_file(src, cfg, force, prep)
 
 
-def _master_file(src: Path, cfg: dict, force: bool) -> dict:
+def _read_audio(path: Path):
+    import soundfile as sf
+    audio, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    return audio, int(sr)
+
+
+def _premaster_to(src: Path, tmp: Path, cfg: dict, exe: str, prep: dict | None) -> dict:
+    """Premaster src → tmp (WAV float32). Trả báo cáo thao tác cho info/mix_info."""
+    import soundfile as sf
+    pcfg = pm.merged_config(cfg)
+    audio, sr = _read_audio(src)
+    prep = prep or {}
+    stats = prep.get("stats")
+    if not stats or "_frames" not in stats:
+        stats = pm.analyze(audio, sr, pcfg)
+    plan = prep.get("plan")
+    if plan is None:
+        ref = pm.load_reference(master_path(src).parent, pm.config_signature(pcfg))
+        plan = pm.plan(stats, ref.get("reference") or {}, [], pcfg)
+    report: dict = {"clip_samples": stats.get("clip_samples", 0),
+                    "bandwidth_hz": stats.get("bandwidth_hz"),
+                    "muffled": bool(plan.get("muffled")), "declip": False}
+    if plan.get("declip"):
+        dtmp = tmp.with_name(tmp.stem + ".declip.wav")
+        try:
+            res = _ffmpeg(exe, ["-y", "-i", str(src), "-af", "adeclip", "-c:a", "pcm_f32le",
+                                "-f", "wav", str(dtmp)])
+            if res.returncode == 0 and dtmp.is_file() and dtmp.stat().st_size > 44:
+                d_audio, d_sr = _read_audio(dtmp)
+                if d_sr == sr and d_audio.shape == audio.shape:
+                    audio, report["declip"] = d_audio, True
+        finally:
+            dtmp.unlink(missing_ok=True)
+    audio, ops = pm.process(audio, sr, stats, plan, pcfg)
+    report.update(ops)
+    sf.write(str(tmp), audio, sr, subtype="FLOAT", format="WAV")
+    return report
+
+
+VERIFY_TOL_LU = 0.15             # lệch cho phép giữa pyloudnorm và ffmpeg ebur128
+TP_VERIFY_OVERSAMPLE = 8         # đo kiểm cuối: true-peak 8× (limiter dùng 4×)
+DITHER_SEED = 20261215
+
+
+def _write_pcm24_tpdf(dest: Path, audio: np.ndarray, sr: int) -> None:
+    """Ghi WAV 24-bit có dither TPDF ±1 LSB (giảm méo lượng tử ở đoạn rất nhỏ —
+    fade/đuôi reverb). Seed cố định → master lại cho ra đúng từng bit."""
+    import soundfile as sf
+    a = audio[:, None] if audio.ndim == 1 else audio
+    rng = np.random.default_rng(DITHER_SEED)
+    lsb = 1.0 / (1 << 23)
+    block = 1 << 20
+    with sf.SoundFile(str(dest), "w", samplerate=sr, channels=a.shape[1],
+                      subtype="PCM_24", format="WAV") as f:
+        for s0 in range(0, a.shape[0], block):
+            x = a[s0:s0 + block].astype(np.float64)
+            x += (rng.random(x.shape) - rng.random(x.shape)) * lsb
+            np.clip(x, -1.0, 1.0 - lsb, out=x)
+            f.write(x)
+
+
+def _verify_ebur128(exe: str, path: Path) -> dict | None:
+    """Đối chiếu độc lập bằng ffmpeg ebur128 (BS.1770, true-peak) — chỉ báo cáo."""
+    try:
+        res = _ffmpeg(exe, ["-nostats", "-i", str(path), "-af", "ebur128=peak=true",
+                            "-f", "null", "-"], timeout=600)
+        text = res.stderr or ""
+        i = re.findall(r"I:\s+(-?[\d.]+|-inf) LUFS", text)
+        pk = re.findall(r"Peak:\s+(-?[\d.]+|-inf) dBFS", text)
+        if res.returncode != 0 or not i:
+            return None
+        out = {"lufs": float(i[-1])}
+        if pk:
+            out["tp"] = float(pk[-1])
+        return out
+    except Exception:                                    # noqa: BLE001
+        return None
+
+
+def _finish_true_peak(tmp: Path, dest: Path, target: float, ceiling_db: float) -> dict:
+    """Limiter true-peak + chỉnh lại LUFS (limiter làm hụt) → ghi dest 24-bit
+    (dither TPDF), đo kiểm true-peak 8×."""
+    import pyloudnorm as pyln
+    import soundfile as sf
+    from backend import loudness_balance as lb
+    audio, sr = _read_audio(tmp)
+    meter = pyln.Meter(sr)
+    limited = 0.0
+    lufs = float(meter.integrated_loudness(audio))
+    for _ in range(3):
+        if math.isfinite(lufs) and abs(target - lufs) > 0.15:
+            audio = (audio * np.float32(10 ** ((target - lufs) / 20.0))).astype(np.float32)
+        audio, red = lb.limit(audio, sr, ceiling_db)
+        limited = max(limited, red)
+        lufs = float(meter.integrated_loudness(audio))
+        if not math.isfinite(lufs) or abs(target - lufs) <= 0.15 or red <= 0.0:
+            break
+    _write_pcm24_tpdf(dest, audio, sr)
+    out, _ = _read_audio(dest)
+    return {"lufs": round(float(meter.integrated_loudness(out)), 2),
+            "tp": round(lb.true_peak_db(out, TP_VERIFY_OVERSAMPLE), 2),
+            "limited_db": round(limited, 2)}
+
+
+def _master_file(src: Path, cfg: dict, force: bool, prep: dict | None = None) -> dict:
     t0 = time.monotonic()
     out: dict = {"file": src.name, "status": "failed", "path": None}
     try:
@@ -312,50 +442,95 @@ def _master_file(src: Path, cfg: dict, force: bool) -> dict:
             if cached is not None:
                 info = read_info(src)
                 out.update(status="cached", path=str(cached), before=info.get("before"),
-                           after=info.get("after"))
+                           after=info.get("after"), premaster=info.get("premaster"))
                 return out
         if not src.is_file():
             raise MasterError("không thấy file gốc.")
         exe = resolve_ffmpeg(cfg)
         sr = _sample_rate(src) or 48000
-
-        # Pass 1: đo cả chuỗi (đã EQ/nén) để loudnorm pass 2 chỉnh tuyến tính chính xác.
-        res = _ffmpeg(exe, ["-i", str(src), "-filter_complex",
-                            build_filter(cfg, preset, _loudnorm_args(cfg, preset)),
-                            "-map", "[out]", "-f", "null", "-"])
-        if res.returncode != 0:
-            raise MasterError(f"pass 1 lỗi:\n{res.stderr}")
-        measured = parse_loudnorm_json(res.stderr)
-
-        # Pass 2: ghi file tạm rồi đổi tên → không bao giờ để bản master dở.
         dest = master_path(src)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        use_pre = premaster_on(cfg)
+        pre_tmp = dest.with_name(f".{dest.stem}.pre.wav")
         tmp = dest.with_name(f".{dest.stem}.tmp.wav")
         tmp.unlink(missing_ok=True)
-        margin = abs(float(cfg.get("true_peak_margin_db", 0.3)))
-        graph = build_filter(cfg, preset, _loudnorm_args(cfg, preset, measured, margin))
+        report = None
         try:
-            res = _ffmpeg(exe, ["-y", "-i", str(src), "-filter_complex", graph,
-                                "-map", "[out]", "-ar", str(sr), "-c:a", "pcm_s24le",
-                                "-f", "wav", str(tmp)])
-            if res.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 44:
-                raise MasterError(f"pass 2 lỗi:\n{res.stderr}")
-            loud = parse_loudnorm_json(res.stderr)
-            tmp.replace(dest)
+            work = src
+            if use_pre:
+                try:
+                    report = _premaster_to(src, pre_tmp, cfg, exe, prep)
+                    work = pre_tmp
+                except Exception as e:                    # noqa: BLE001
+                    # Premaster lỗi → vẫn master chuỗi ffmpeg cũ trên file gốc.
+                    report = {"error": str(e).splitlines()[0][:200] if str(e) else
+                              type(e).__name__}
+                    use_pre = False
+            static_eq = not use_pre
+
+            # Pass 1: đo cả chuỗi (đã EQ/nén) → pass 2 chỉnh tuyến tính chính xác.
+            res = _ffmpeg(exe, ["-i", str(work), "-filter_complex",
+                                build_filter(cfg, preset, _loudnorm_args(cfg, preset),
+                                             static_eq=static_eq),
+                                "-map", "[out]", "-f", "null", "-"])
+            if res.returncode != 0:
+                raise MasterError(f"pass 1 lỗi:\n{res.stderr}")
+            measured = parse_loudnorm_json(res.stderr)
+            margin = abs(float(cfg.get("true_peak_margin_db", 0.3)))
+
+            if use_pre:
+                # Pass 2: gain tuyến tính đúng LUFS → float (không cắt đỉnh) → Python
+                # limiter true-peak 4× + bù LUFS → 24-bit.
+                gain = float(preset["lufs"]) - float(measured["input_i"])
+                res = _ffmpeg(exe, ["-y", "-i", str(work), "-filter_complex",
+                                    build_filter(cfg, preset, None, static_eq=False,
+                                                 gain_db=gain),
+                                    "-map", "[out]", "-ar", str(sr), "-c:a", "pcm_f32le",
+                                    "-f", "wav", str(tmp)])
+                if res.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 44:
+                    raise MasterError(f"pass 2 lỗi:\n{res.stderr}")
+                ceiling = float(cfg["loudnorm"]["true_peak_db"]) - min(margin, 0.1)
+                fin_tmp = dest.with_name(f".{dest.stem}.fin.wav")
+                try:
+                    after = _finish_true_peak(tmp, fin_tmp, float(preset["lufs"]), ceiling)
+                    fin_tmp.replace(dest)
+                finally:
+                    fin_tmp.unlink(missing_ok=True)
+                report["limited_db"] = after.pop("limited_db")
+            else:
+                # Pass 2 (chuỗi cũ): loudnorm tuyến tính, ghi file tạm rồi đổi tên.
+                graph = build_filter(cfg, preset, _loudnorm_args(cfg, preset, measured, margin),
+                                     static_eq=static_eq)
+                res = _ffmpeg(exe, ["-y", "-i", str(work), "-filter_complex", graph,
+                                    "-map", "[out]", "-ar", str(sr), "-c:a", "pcm_s24le",
+                                    "-f", "wav", str(tmp)])
+                if res.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 44:
+                    raise MasterError(f"pass 2 lỗi:\n{res.stderr}")
+                loud = parse_loudnorm_json(res.stderr)
+                tmp.replace(dest)
+                after = {"lufs": round(float(loud["output_i"]), 2),
+                         "tp": round(float(loud["output_tp"]), 2)}
         finally:
             tmp.unlink(missing_ok=True)
+            pre_tmp.unlink(missing_ok=True)
         before = {"lufs": round(float(measured["input_i"]), 2),
                   "tp": round(float(measured["input_tp"]), 2)}
-        after = {"lufs": round(float(loud["output_i"]), 2),
-                 "tp": round(float(loud["output_tp"]), 2)}
+        ver = _verify_ebur128(exe, dest)
+        if ver:
+            ver["dev_lu"] = round(abs(ver["lufs"] - float(after["lufs"])), 2)
+            ver["ok"] = ver["dev_lu"] <= VERIFY_TOL_LU
+            after["verify"] = ver
         secs = round(time.monotonic() - t0, 1)
-        out.update(status="done", path=str(dest), before=before, after=after)
+        out.update(status="done", path=str(dest), before=before, after=after,
+                   premaster=report)
         _write_info(src, {"preset": name, "signature": sig, "before": before,
-                          "after": after, "seconds": secs, "sample_rate": sr,
-                          "at": f"{datetime.now():%Y-%m-%d %H:%M}"})
+                          "after": after, "premaster": report, "seconds": secs,
+                          "sample_rate": sr, "at": f"{datetime.now():%Y-%m-%d %H:%M}"})
         _write_log(src, f"✓ {src.name} | preset {name} ({preset['lufs']} LUFS) | "
                         f"LUFS {before['lufs']:.1f} → {after['lufs']:.1f} | "
-                        f"TP {before['tp']:.1f} → {after['tp']:.1f} dBTP | {secs}s")
+                        f"TP {before['tp']:.1f} → {after['tp']:.1f} dBTP | "
+                        f"{_verify_line(after)}"
+                        f"{_report_line(report)}{secs}s")
     except Exception as e:  # noqa: BLE001 — master lỗi KHÔNG được làm hỏng Mix
         detail = str(e)
         out["error"] = detail.splitlines()[0][:300] if detail else type(e).__name__
@@ -363,6 +538,86 @@ def _master_file(src: Path, cfg: dict, force: bool) -> dict:
             _write_log(src, f"LỖI {src.name}\n{detail[-2000:]}")
     out["seconds"] = round(time.monotonic() - t0, 1)
     return out
+
+
+def _verify_line(after: dict) -> str:
+    v = after.get("verify") or {}
+    if "lufs" not in v:
+        return ""
+    tp = f", TP {v['tp']:.1f}" if "tp" in v else ""
+    flag = "✓" if v.get("ok") else "⚠ LỆCH"
+    return f"ffmpeg ebur128 {v['lufs']:.1f} LUFS{tp} {flag} | "
+
+
+def _report_line(rep: dict | None) -> str:
+    if not rep:
+        return ""
+    if rep.get("error"):
+        return f"premaster LỖI ({rep['error']}) | "
+    bits = []
+    if rep.get("declip"):
+        bits.append(f"de-clip {rep.get('clip_samples')} mẫu")
+    if rep.get("clicks"):
+        bits.append(f"de-click {rep['clicks']}")
+    if rep.get("hum_freqs"):
+        bits.append("de-hum " + "/".join(f"{f:g}" for f in rep["hum_freqs"]) + "Hz")
+    if rep.get("notches"):
+        bits.append(f"notch AI {rep['notches']}")
+    if rep.get("tone_max_db"):
+        bits.append(f"tone ±{rep['tone_max_db']}dB")
+    dyn = rep.get("dyn_mean_cut_db") or {}
+    if dyn:
+        bits.append("dynEQ " + ",".join(f"{k}-{v}" for k, v in dyn.items()))
+    if rep.get("dehiss_max_db"):
+        bits.append(f"dehiss -{rep['dehiss_max_db']}dB")
+    if rep.get("muffled"):
+        bits.append(f"ĐỤC ({rep.get('bandwidth_hz')} Hz)")
+    return ("premaster: " + "; ".join(bits) + " | ") if bits else "premaster: sạch | "
+
+
+# ── premaster theo project ────────────────────────────────────────────────
+def _analyze_one(path: str, pcfg: dict) -> dict | None:
+    try:
+        audio, sr = _read_audio(Path(path))
+        return pm.analyze(audio, sr, pcfg)
+    except Exception as e:                                  # noqa: BLE001
+        print(f"[master] premaster đo lỗi {Path(path).name}: {e}", flush=True)
+        return None
+
+
+def _project_preps(todo: list[str], all_paths: list[str], cfg: dict,
+                   ex: ThreadPoolExecutor) -> dict[str, dict]:
+    """Đo các bài cần master, lập tham chiếu tone chung của project (lưu
+    mastered/_tone_ref.json để vá mix sau vẫn cùng tham chiếu) → plan từng bài."""
+    pcfg = pm.merged_config(cfg)
+    psig = pm.config_signature(pcfg)
+    folder = master_path(Path(all_paths[0])).parent
+    saved = pm.load_reference(folder, psig)
+    tracks: dict = dict(saved.get("tracks") or {})
+    stats = dict(zip(todo, ex.map(lambda p: _analyze_one(p, pcfg), todo)))
+    for p, st in stats.items():
+        if st:
+            tracks[Path(p).name] = {k: v for k, v in pm.public(st).items()
+                                    if k in ("profile", "centers", "ratios", "peaks")}
+    names = [Path(p).name for p in all_paths]
+    basis = set(saved.get("basis") or [])
+    ref = saved.get("reference") or {}
+    # Tham chiếu cũ còn giữ khi ≥50 % bài hiện tại nằm trong nhóm tạo ra nó (vá mix).
+    if not ref or len(basis & set(names)) * 2 < len(names):
+        members = [tracks[n] for n in names if n in tracks]
+        ref = pm.project_reference(members)
+        basis = {n for n in names if n in tracks}
+    pm.save_reference(folder, {"sig": psig, "reference": ref, "basis": sorted(basis),
+                               "tracks": tracks,
+                               "at": f"{datetime.now():%Y-%m-%d %H:%M}"})
+    preps: dict[str, dict] = {}
+    for p, st in stats.items():
+        if not st:
+            continue
+        name = Path(p).name
+        peers = [tracks[n] for n in names if n != name and n in tracks]
+        preps[p] = {"stats": st, "plan": pm.plan(st, ref, peers, pcfg)}
+    return preps
 
 
 def master_many(paths: list[str], cfg: dict | None = None,
@@ -378,11 +633,22 @@ def master_many(paths: list[str], cfg: dict | None = None,
     done = 0
     ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="master")
     try:
-        futures = {ex.submit(master_file, Path(p), cfg): p for p in uniq}
+        preps: dict[str, dict] = {}
+        if premaster_on(cfg):
+            todo = [p for p in uniq if fresh_master(Path(p), cfg) is None]
+            if todo:
+                try:
+                    preps = _project_preps(todo, uniq, cfg, ex)
+                except Exception as e:                      # noqa: BLE001
+                    print(f"[master] premaster project lỗi ({e}) — đo riêng từng bài.",
+                          flush=True)
+        futures = {ex.submit(master_file, Path(p), cfg, False, preps.get(p)): p
+                   for p in uniq}
         for fut in futures:
             p = futures[fut]
             res = fut.result()
             results[p] = res
+            preps.pop(p, None)                 # giải phóng mảng theo khung
             done += 1
             if progress:
                 progress(done, len(uniq), res)   # có thể raise (huỷ job)

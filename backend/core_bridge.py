@@ -217,7 +217,9 @@ def _load_mastered_balanced(
 ) -> tuple[dict[str, np.ndarray], dict]:
     """Master + cân bằng âm lượng như tool «Cover nhạc» (2026-11-17):
 
-      1. Master từng bài bằng ffmpeg (EQ, mono bass, nén nhẹ, loudnorm 2 pass)
+      1. Master từng bài: premaster tự động theo project (de-clip, notch artifact
+         AI, khớp tone, dynamic EQ, giảm hiss — backend/premaster.py) rồi ffmpeg
+         (mono bass, nén nhẹ, gain đúng LUFS) + limiter true-peak -1 dBTP
          → bộ đệm <thư mục bài>/mastered/ (mastering_service). Bài đã có stems
          (Demucs) giữ đường stems, không master.
       2. Đọc bản master (lỗi → file gốc), ĐO «đoạn to» mọi bài, dời gain để các
@@ -269,10 +271,13 @@ def _load_mastered_balanced(
         audio[p] = _load_track_audio_with_stems(p, sample_rate, db_path,
                                                 source_path=src, normalize=not balance)
         if not balance and src:
-            # Bản master đã ở LUFS của preset → chuẩn theo đúng mức đó.
+            # Bản master đã ở LUFS của preset → chuẩn theo đúng mức đó, rồi limiter
+            # true-peak (normalize có thể đẩy đỉnh lên quá -1 dBTP).
             audio[p] = normalize_audio(audio[p], sample_rate, target)
+            audio[p], _ = lb.limit(audio[p], sample_rate)
         rows.append({"audio_file": Path(p).name, "source": kind,
-                     "master": ({k: m.get(k) for k in ("status", "before", "after", "error")}
+                     "master": ({k: m.get(k) for k in ("status", "before", "after", "error",
+                                                       "premaster")}
                                 if m else None)})
     info: dict = {"mastered": sum(r["source"] == "master" for r in rows),
                   "master_preset": cfg.get("preset"), "target_lufs": target,

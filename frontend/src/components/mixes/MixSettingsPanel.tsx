@@ -138,6 +138,11 @@ export default function MixSettingsPanel({
         🎧 Chất lượng tối đa: xuất WAV 32-bit float (không nén). Auto giữ đúng
         sample rate gốc cao nhất, không upsample giả.
       </p>
+      <p className="text-xs text-gray-600">
+        🎚 Tự động master từng bài trước khi ghép: khử click, khử ù 50/60 Hz, cắt
+        đỉnh tần số lạ do AI, cân tông giữa các bài, -16 LUFS, true-peak ≤ -1 dBTP
+        (kiểm 8×), dither 24-bit, đối chiếu ebur128. Kết quả từng bài ghi trong log Mix.
+      </p>
 
       {!enoughTracks && (
         <div className="rounded-lg bg-yellow-500/10 px-3 py-2 text-xs text-yellow-300">

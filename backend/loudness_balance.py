@@ -18,6 +18,7 @@ sánh khi chuyển bài là ĐOẠN TO (điệp khúc), nên ở đây:
      trung vị độ to tích hợp = độ to mục tiêu của Mix (preset master, mặc định -16).
   3. Bài cần tăng mà đỉnh vượt trần → limiter nhìn trước (lookahead) chặn ở
      -1 dBFS thay vì hạ cả bài xuống (cách cũ làm bài đó lại nhỏ đi).
+     Từ 2026-12-15 limiter đo TRUE-PEAK (oversample 4×) → trần là -1 dBTP.
 """
 from __future__ import annotations
 
@@ -178,16 +179,53 @@ def plan(stats: list[dict], target_lufs: float,
     return out
 
 
-def limit(audio: np.ndarray, sr: int, ceiling_db: float = CEILING_DB) -> tuple[np.ndarray, float]:
-    """Limiter nhìn trước, liên kết 2 kênh: đỉnh mẫu không vượt ceiling_db.
+TP_OVERSAMPLE = 4             # đo true-peak (ITU-R BS.1770: oversampling ≥4×)
+_TP_CHUNK_SEC = 20.0
+_TP_PAD = 64
 
-    Gain cần = min(1, trần/|x|); lọc min (cửa sổ 2h+1) rồi lấy trung bình trượt
+
+def true_peak_envelope(audio: np.ndarray, oversample: int = TP_OVERSAMPLE) -> np.ndarray:
+    """Đỉnh THẬT (kể cả giữa 2 mẫu) quanh từng mẫu, lấy max các kênh.
+
+    Oversample 4× (resample_poly) theo từng khúc có đệm → bộ nhớ nhỏ với bài dài.
+    Phần tử i = |x| lớn nhất trong khoảng [i, i+1) của tín hiệu nội suy."""
+    from scipy.signal import resample_poly
+    a = _to_2d(np.asarray(audio, dtype=np.float32))
+    n = a.shape[0]
+    env = np.max(np.abs(a), axis=1) if n else np.zeros(0, np.float32)
+    if n < 8 or oversample <= 1:
+        return env
+    chunk = int(_TP_CHUNK_SEC * 48000)
+    for s0 in range(0, n, chunk):
+        s1 = min(n, s0 + chunk)
+        p0, p1 = max(0, s0 - _TP_PAD), min(n, s1 + _TP_PAD)
+        seg = resample_poly(a[p0:p1].astype(np.float64), oversample, 1, axis=0)
+        seg = np.max(np.abs(seg), axis=1)
+        k0 = (s0 - p0) * oversample
+        part = seg[k0:k0 + (s1 - s0) * oversample].reshape(-1, oversample).max(axis=1)
+        env[s0:s1] = np.maximum(env[s0:s1], part.astype(np.float32))
+    return env
+
+
+def true_peak_db(audio: np.ndarray, oversample: int = TP_OVERSAMPLE) -> float:
+    env = true_peak_envelope(audio, oversample)
+    return float(20.0 * np.log10(max(float(env.max()) if env.size else 0.0, 1e-12)))
+
+
+def limit(audio: np.ndarray, sr: int, ceiling_db: float = CEILING_DB) -> tuple[np.ndarray, float]:
+    """Limiter nhìn trước, liên kết 2 kênh, phát hiện TRUE-PEAK (oversample 4×):
+    cả đỉnh giữa các mẫu (inter-sample, gây méo khi YouTube chuyển mã) cũng
+    không vượt ceiling_db (dBTP).
+
+    Gain cần = min(1, trần/đỉnh); lọc min (cửa sổ 2h+1) rồi lấy trung bình trượt
     cùng cỡ → mọi mẫu được giảm ÍT NHẤT bằng mức cần (không vượt trần) mà gain
     vẫn mượt (không méo bậc thang). Trả (audio, mức giảm lớn nhất dB)."""
     ceiling = 10.0 ** (ceiling_db / 20.0)
     a = _to_2d(audio)
-    env = np.max(np.abs(a), axis=1)
-    if not env.size or float(env.max()) <= ceiling:
+    if not a.shape[0] or float(np.max(np.abs(a))) <= ceiling * 10 ** (-6.0 / 20.0):
+        return audio, 0.0                 # dư ≥6 dB → đỉnh giữa mẫu thực tế không chạm trần
+    env = true_peak_envelope(a)
+    if float(env.max()) <= ceiling:
         return audio, 0.0
     need = np.minimum(1.0, ceiling / np.maximum(env, 1e-12)).astype(np.float32)
     size = 2 * max(int(LIMITER_WINDOW_SEC * sr), 1) + 1

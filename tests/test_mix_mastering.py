@@ -67,13 +67,34 @@ class FilterTests(unittest.TestCase):
         cfg = ms.load_config(Path("khong-ton-tai.json"))
         self.assertEqual(cfg["preset"], "dynamic")          # healing: -16 LUFS, nén 1.5
         name, preset = ms.preset_values(cfg)
-        g = ms.build_filter(cfg, preset, ms._loudnorm_args(cfg, preset))
+        # Chuỗi cũ (premaster tắt / lỗi) giữ nguyên như tool Cover.
+        g = ms.build_filter(cfg, preset, ms._loudnorm_args(cfg, preset), static_eq=True)
         for part in ("highpass=f=30", "equalizer=f=300", "equalizer=f=3500",
                      "highshelf=f=10000", "acrossover=split=120",
                      "amix=inputs=2:normalize=0", "acompressor=threshold=-18dB:ratio=1.5",
                      "loudnorm=I=-16:TP=-1:LRA=11"):
             self.assertIn(part, g)
         self.assertEqual(ms.target_lufs(cfg), -16.0)
+
+    def test_premaster_chain_drops_static_eq_and_uses_exact_gain(self):
+        cfg = ms.load_config(Path("khong-ton-tai.json"))
+        self.assertTrue(ms.premaster_on(cfg))               # mặc định BẬT (tự động)
+        _, preset = ms.preset_values(cfg)
+        g = ms.build_filter(cfg, preset, None, static_eq=False, gain_db=-2.5)
+        self.assertNotIn("equalizer=", g)
+        self.assertNotIn("highshelf=", g)
+        self.assertNotIn("loudnorm", g)
+        self.assertIn("volume=-2.5000dB", g)
+        self.assertIn("highpass=f=30", g)
+        self.assertIn("acrossover=split=120", g)
+
+    def test_signature_changes_with_premaster_config(self):
+        cfg = ms.load_config(Path("khong-ton-tai.json"))
+        a = ms.signature(cfg, *ms.preset_values(cfg))
+        cfg["premaster"]["tone_match"]["strength"] = 0.3
+        self.assertNotEqual(a, ms.signature(cfg, *ms.preset_values(cfg)))
+        cfg["premaster"]["enabled"] = False
+        self.assertNotEqual(a, ms.signature(cfg, *ms.preset_values(cfg)))
 
     def test_signature_changes_with_preset(self):
         cfg = ms.load_config(Path("khong-ton-tai.json"))
