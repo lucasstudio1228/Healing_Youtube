@@ -19,6 +19,7 @@ Dòng lệnh:
   python updater.py --apply              cập nhật ngay (JSON lines)
   python updater.py --manual             cập nhật tay (update.bat / update_mac.command):
                                          chờ đóng tool, cập nhật, in kết quả dễ đọc
+  python updater.py --install-deps       cài thư viện hợp với máy (install_mac.command)
 """
 from __future__ import annotations
 
@@ -357,13 +358,64 @@ def run_post_steps(root: Path, old_sha: str | None, log: Log) -> dict:
     return {"ok": r.returncode == 0, "error": r.stderr.strip()[-800:] if r.returncode else None}
 
 
+def is_mac_intel() -> bool:
+    import platform
+    return sys.platform == "darwin" and platform.machine() == "x86_64"
+
+
 def pip_constraints() -> list[str]:
     """Mac chip Intel: PyTorch chỉ có tới 2.2.2 (build với numpy 1.x) → giữ numpy<2,
     nếu không pip sẽ nâng numpy lên 2.x và torch/Demucs hỏng."""
-    import platform
-    if sys.platform == "darwin" and platform.machine() == "x86_64":
-        return ["numpy<2"]
-    return []
+    return ["numpy<2"] if is_mac_intel() else []
+
+
+# Mac chip Intel: nhiều thư viện đã NGỪNG phát hành bản dựng sẵn (wheel) cho Intel
+# (scipy ≥1.18, numba ≥0.63, scikit-learn ≥1.10, torch ≥2.3, sphn ≥0.1.12…) → pip
+# sẽ cố biên dịch từ mã nguồn và hỏng. --prefer-binary chọn bản MỚI NHẤT còn wheel.
+# Demucs 4.1 đòi sphn ≥0.1.12 (không có cho Intel) → cài demucs --no-deps + sphn
+# cũ (api.py chỉ `import sphn`; đọc file lỗi thì tự chuyển sang ffmpeg).
+MAC_INTEL_PINS = ["numpy<2", "torch==2.2.2", "torchaudio==2.2.2"]
+MAC_INTEL_DEMUCS = "demucs==4.1.0"
+MAC_INTEL_DEMUCS_DEPS = ["einops", "huggingface-hub", "julius>=0.2.3", "lameenc>=1.2",
+                         "pyyaml", "safetensors", "tqdm", "sphn<0.1.12"]
+MAC_ARM_TORCH = ["torch==2.5.1", "torchaudio==2.5.1"]
+
+
+def pip_install_steps(root: Path, python: str, quiet: bool = False) -> list[list[str]]:
+    """Các lệnh pip để cài requirements.txt hợp với máy đang chạy."""
+    base = [python, "-m", "pip", "install", "--disable-pip-version-check"]
+    if quiet:
+        base.append("-q")
+    req = str(root / "requirements.txt")
+    if is_mac_intel():
+        lines = (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        keep = [ln for ln in lines
+                if not ln.strip().lower().startswith(("demucs", "torch"))]
+        import tempfile
+        fd, tmp = tempfile.mkstemp(prefix="mm_req_intel_", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(keep) + "\n")
+        pb = base + ["--prefer-binary"]
+        return [pb + MAC_INTEL_PINS,
+                pb + ["-r", tmp] + MAC_INTEL_PINS + MAC_INTEL_DEMUCS_DEPS,
+                base + ["--no-deps", MAC_INTEL_DEMUCS]]
+    if sys.platform == "darwin":
+        return [base + MAC_ARM_TORCH, base + ["-r", req]]
+    return [base + ["-r", req]]
+
+
+def install_deps(root: Path, python: str | None = None) -> int:
+    """`updater.py --install-deps` (install_mac.command gọi): cài thư viện, in tiến độ."""
+    python = python or sys.executable
+    rc = 0
+    for cmd in pip_install_steps(root, python):
+        print("[cài] " + " ".join(c if " " not in c else f'"{c}"' for c in cmd[3:]),
+              flush=True)
+        r = subprocess.run(cmd, cwd=str(root))
+        if r.returncode != 0:
+            rc = r.returncode
+            break
+    return rc
 
 
 def post_steps(root: Path, old_sha: str | None, log: Log) -> int:
@@ -375,15 +427,14 @@ def post_steps(root: Path, old_sha: str | None, log: Log) -> int:
     rc = 0
     if "requirements.txt" in changed:
         log("Cài thư viện mới (requirements.txt đổi) — có thể mất vài phút…")
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-                            "--disable-pip-version-check", "-r", "requirements.txt",
-                            *pip_constraints()],
-                           cwd=str(root), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace",
-                           creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
-        if r.returncode != 0:
-            log("pip lỗi: " + (r.stderr or r.stdout).strip()[-300:])
-            rc = 1
+        for cmd in pip_install_steps(root, sys.executable, quiet=True):
+            r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",
+                               creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+            if r.returncode != 0:
+                log("pip lỗi: " + (r.stderr or r.stdout).strip()[-300:])
+                rc = 1
+                break
         diff = _out(root, "diff", old_sha, "HEAD", "--", "requirements.txt") \
             if old_sha and old_sha != "-" else ""
         if "playwright" in diff.lower():
@@ -538,6 +589,8 @@ def main(argv: list[str]) -> int:
         i = argv.index("--post")
         old = argv[i + 1] if i + 1 < len(argv) else None
         return post_steps(root, old, lambda m: _emit({"msg": m}))
+    if "--install-deps" in argv:
+        return install_deps(root)
     if "--status" in argv:
         _emit(status(root, do_fetch="--fetch" in argv))
         return 0

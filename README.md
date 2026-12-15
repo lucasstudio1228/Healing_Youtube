@@ -68,17 +68,17 @@ Xong thì double-click **`MashupMusicTool.exe`** (hoặc `start.bat`).
 
 ### macOS (chip Apple hoặc Intel)
 
-Cài [Homebrew](https://brew.sh) nếu chưa có, rồi mở **Terminal**:
+Mở **Terminal** (không cần Homebrew — Homebrew đã ngừng hỗ trợ Mac Intel):
 
 ```bash
-brew install git
+xcode-select --install        # cài git của Apple (đã có thì bỏ qua)
 git clone https://github.com/lucasstudio1228/Healing_Youtube.git
 cd Healing_Youtube
 bash install_mac.command
 bash start_mac.command
 ```
 
-Script cài tự nhận chip (Apple/Intel) để chọn bản PyTorch phù hợp, tự cài Python 3.11 và ffmpeg qua Homebrew.
+Script cài tự nhận chip (Apple/Intel) để chọn bản PyTorch + thư viện phù hợp, tự cài Python 3.11 (qua uv, không cần admin) và ffmpeg (Homebrew nếu có; Mac Intel tải bản dựng sẵn vào `tools/ffmpeg`).
 👉 Hướng dẫn chi tiết: [docs/INSTALL-macos.md](docs/INSTALL-macos.md)
 
 ---
@@ -151,7 +151,7 @@ Bạn tự chịu trách nhiệm tuân thủ điều khoản của Suno, Google,
 | Hiện tượng | Cách xử lý |
 |---|---|
 | `Không tìm thấy Python 3.10 hoặc 3.11` | Cài Python 3.11 (Python 3.12+ chưa hỗ trợ), chạy lại script cài. |
-| `ffmpeg not found` / lỗi ghép video | Windows: `winget install -e --id Gyan.FFmpeg` rồi mở lại cửa sổ. macOS: `brew install ffmpeg`. |
+| `ffmpeg not found` / lỗi ghép video | Windows: `winget install -e --id Gyan.FFmpeg` rồi mở lại cửa sổ. macOS: chạy lại `bash install_mac.command` (tự cài ffmpeg). |
 | Cổng 8000 bận | Tắt bản tool đang chạy (hoặc app khác dùng cổng 8000). |
 | macOS: «cannot be opened because it is from an unidentified developer» | Chạy bằng `bash start_mac.command` trong Terminal, hoặc chuột phải → Open. Xem [INSTALL-macos](docs/INSTALL-macos.md#gatekeeper). |
 | Trình duyệt bị ẩn mà cần thao tác | Bấm **🖥 Trình duyệt** trên thanh trên cùng → **Hiện**. |

@@ -3,7 +3,7 @@
 | Máy | PyTorch được cài | Ghi chú |
 |---|---|---|
 | **Mac chip Apple** — M1/M2/M3/M4 (MacBook Air/Pro, iMac, Mac mini, Mac Studio) | `torch 2.5.1` (CPU) | Nhanh nhất trên Mac. |
-| **Mac chip Intel** (MacBook/iMac trước 2021) | `torch 2.2.2` + `numpy<2` | PyTorch đã ngừng phát hành bản mới cho Mac Intel; 2.2.2 là bản cuối. |
+| **Mac chip Intel** (MacBook/iMac trước 2021) | `torch 2.2.2` + `numpy<2` | PyTorch đã ngừng phát hành bản mới cho Mac Intel; 2.2.2 là bản cuối. Các thư viện khác (scipy, numba, scikit-learn, demucs…) được giữ ở bản cuối còn dựng sẵn cho Intel. Không cần Homebrew. |
 
 Kiểm tra chip: menu  → **Giới thiệu về máy Mac (About This Mac)** → dòng *Chip* (Apple M…) hoặc *Bộ xử lý* (Intel…).
 
@@ -13,34 +13,37 @@ Khuyến nghị **macOS 13 Ventura trở lên**. RAM ≥ 8 GB (khuyến nghị 1
 
 ---
 
-## 1. Cài Homebrew
+## 1. Cài Command Line Tools của Apple (có sẵn git)
 
-Mở **Terminal** (Spotlight `⌘ Space` → gõ `Terminal`). Dán lệnh cài từ <https://brew.sh>:
+> **Không cần Homebrew.** Homebrew đã ngừng hỗ trợ Mac chip Intel — lệnh cài brew sẽ báo
+> `Homebrew on macOS is only supported on Apple Silicon processors!`. Tool không cần brew nữa.
+
+Mở **Terminal** (Spotlight `⌘ Space` → gõ `Terminal`), dán:
 
 ```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+xcode-select --install
 ```
 
-Sau khi cài, làm theo dòng **Next steps** mà Homebrew in ra để thêm `brew` vào PATH:
-- **Mac chip Apple:** `eval "$(/opt/homebrew/bin/brew shellenv)"`
-- **Mac chip Intel:** `brew` nằm sẵn ở `/usr/local/bin`.
+Hộp thoại của Apple hiện ra → bấm **Cài đặt (Install)** → **Đồng ý**, chờ 5–20 phút.
+Nếu báo `command line tools are already installed` là máy đã có — sang bước 2.
 
 Kiểm tra:
 
 ```bash
-brew --version
+git --version
 ```
 
 ## 2. Tải tool
 
 ```bash
-brew install git
 cd ~
 git clone https://github.com/lucasstudio1228/Healing_Youtube.git
 cd Healing_Youtube
 ```
 
 > Tránh đặt tool trong thư mục được iCloud Drive đồng bộ (Desktop/Documents nếu bật iCloud) — media rất nặng.
+>
+> Tải bản ZIP từ GitHub cũng được: giải nén vào `~/Healing_Youtube` rồi chạy bước 3 (lần cập nhật đầu tiên tool tự chuyển sang dạng git).
 
 ## 3. Chạy script cài đặt
 
@@ -50,12 +53,14 @@ bash install_mac.command
 
 Script sẽ:
 1. nhận chip (`uname -m`: `arm64` = Apple, `x86_64` = Intel);
-2. dùng Python 3.11 có sẵn, hoặc tự `brew install python@3.11`;
-3. tự `brew install ffmpeg git` nếu thiếu;
-4. tạo `.venv`, cài PyTorch theo chip, rồi cài `requirements.txt`;
-5. cài Chromium cho Playwright, tạo `.env` từ mẫu.
+2. kiểm tra Command Line Tools (git) — thiếu thì mở hộp thoại cài của Apple;
+3. dùng Python 3.11/3.10 có sẵn; nếu không có → tự cài **uv** (astral.sh) vào `~/.local/bin` rồi `uv python install 3.11` — **không cần mật khẩu admin, không đụng Python hệ thống**;
+4. ffmpeg + ffprobe: có Homebrew thì `brew install ffmpeg`; **Mac Intel không có brew** → tự tải bản dựng sẵn «macOS 64-bit Intel» từ [evermeet.cx](https://evermeet.cx/ffmpeg/) vào `tools/ffmpeg/` (tool tự thêm vào PATH);
+5. tạo `.venv`, cài PyTorch theo chip, rồi cài `requirements.txt` (Mac Intel: chỉ dùng bản thư viện dựng sẵn còn hỗ trợ Intel — xem bảng đầu trang);
+6. cài Chromium cho Playwright, tạo `.env` từ mẫu.
 
-> Python 3.12+ chưa hỗ trợ — script tự cài 3.11 song song, không đụng Python hệ thống.
+> Python 3.12+ chưa hỗ trợ — script tự cài 3.11 song song.
+> Mac chip Apple chưa có Homebrew: cài theo <https://brew.sh> (vẫn hỗ trợ chip Apple) để script tự `brew install ffmpeg`.
 
 ## 4. Mở tool
 
@@ -140,11 +145,12 @@ Lần đầu rà soát bài, thư viện tự tải `Cnn14_mAP=0.431.pth` (~300 
 
 | Hiện tượng | Cách xử lý |
 |---|---|
-| `Chưa có Homebrew` | Cài Homebrew (bước 1), mở Terminal mới. |
+| `Homebrew on macOS is only supported on Apple Silicon processors!` | Mac Intel **không cần** Homebrew — bỏ qua, làm theo bước 1 (Command Line Tools) rồi chạy `bash install_mac.command`. |
+| Mac Intel: lỗi biên dịch khi cài thư viện (`metadata-generation-failed`, `gfortran`, `cargo`) | Bản `install_mac.command` cũ. Cập nhật tool (`git pull`) rồi chạy lại `bash install_mac.command`. |
 | `xcrun: error: invalid active developer path` | Cài Command Line Tools: `xcode-select --install` |
 | Mac Intel: lỗi `No matching distribution found for torch==2.5.1` | Bạn đang chạy Terminal qua **Rosetta** trên Mac chip Apple, hoặc dùng Python x86 trên máy arm. Kiểm tra `uname -m` và `python3 -c "import platform; print(platform.machine())"` phải giống nhau. Xoá `.venv` rồi cài lại. |
 | Mac Intel: lỗi `numpy` / `A module that was compiled using NumPy 1.x cannot be run in NumPy 2` | `.venv/bin/python -m pip install "numpy<2"` |
-| `ffmpeg: command not found` khi mở bằng Finder | `start_mac.command` đã thêm `/opt/homebrew/bin` và `/usr/local/bin` vào PATH. Nếu vẫn lỗi: `brew install ffmpeg`. |
+| `ffmpeg: command not found` | Chạy lại `bash install_mac.command` (Mac Intel tự tải vào `tools/ffmpeg/`, chip Apple dùng `brew install ffmpeg`). `start_mac.command` tự thêm `tools/ffmpeg`, `/opt/homebrew/bin`, `/usr/local/bin` vào PATH. |
 | `Address already in use` (cổng 8000) | Tool đang chạy ở cửa sổ khác: `lsof -i :8000` để xem rồi đóng cửa sổ đó. |
 | Playwright báo thiếu trình duyệt | `.venv/bin/python -m playwright install chromium` |
 | Chữ thumbnail thiếu dấu | Font tương đương không có → tool dùng font dự phòng. Cài thêm font (Font Book) có tên giống font Windows, ví dụ `Arial Bold.ttf`. |

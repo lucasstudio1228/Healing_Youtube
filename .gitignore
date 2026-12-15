@@ -54,3 +54,4 @@ Trash/
 
 # RIFE (rife-ncnn-vulkan, tải riêng ~430 MB) — không đưa lên git
 tools/rife/
+tools/ffmpeg/

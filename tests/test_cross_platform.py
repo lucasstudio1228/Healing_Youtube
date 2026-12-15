@@ -72,6 +72,40 @@ class UpdaterPlatformTests(unittest.TestCase):
                     mock.patch("platform.machine", return_value=mach):
                 self.assertEqual(updater.pip_constraints(), want, (plat, mach))
 
+    def _steps(self, plat, mach):
+        with mock.patch.object(updater.sys, "platform", plat), \
+                mock.patch("platform.machine", return_value=mach):
+            return updater.pip_install_steps(ROOT, "py", quiet=True)
+
+    def test_pip_steps_intel_mac_wheels_only_and_demucs_no_deps(self):
+        steps = self._steps("darwin", "x86_64")
+        self.assertEqual(len(steps), 3)
+        torch_step, req_step, demucs_step = steps
+        for st in (torch_step, req_step):
+            self.assertIn("--prefer-binary", st)
+            for pin in ("numpy<2", "torch==2.2.2", "torchaudio==2.2.2"):
+                self.assertIn(pin, st)
+        self.assertIn("-q", req_step)
+        self.assertIn("sphn<0.1.12", req_step)
+        tmp = Path(req_step[req_step.index("-r") + 1])
+        try:
+            lines = [ln.strip().lower() for ln in tmp.read_text(encoding="utf-8").splitlines()]
+            self.assertFalse([ln for ln in lines if ln.startswith(("demucs", "torch"))])
+            self.assertIn("librosa>=0.10.0", lines)
+        finally:
+            tmp.unlink()
+        self.assertEqual(demucs_step[-2:], ["--no-deps", "demucs==4.1.0"])
+
+    def test_pip_steps_apple_silicon_and_windows(self):
+        arm = self._steps("darwin", "arm64")
+        self.assertEqual(len(arm), 2)
+        self.assertIn("torch==2.5.1", arm[0])
+        self.assertEqual(arm[1][-2:], ["-r", str(ROOT / "requirements.txt")])
+        win = self._steps("win32", "AMD64")
+        self.assertEqual(len(win), 1)
+        self.assertNotIn("--prefer-binary", win[0])
+        self.assertEqual(win[0][-2:], ["-r", str(ROOT / "requirements.txt")])
+
     def test_migrate_origin_from_legacy_repo(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -123,20 +157,25 @@ class PannsWeightsTests(unittest.TestCase):
 
 class ScriptsTests(unittest.TestCase):
     def test_mac_scripts_exist_with_lf(self):
-        for name in ("install_mac.command", "start_mac.command"):
+        for name in ("install_mac.command", "start_mac.command", "update_mac.command"):
             data = (ROOT / name).read_bytes()
             self.assertTrue(data.startswith(b"#!/bin/bash"), name)
             self.assertNotIn(b"\r\n", data, name)
         inst = (ROOT / "install_mac.command").read_text(encoding="utf-8")
-        self.assertIn('torch==2.2.2', inst)      # Mac Intel
-        self.assertIn('torch==2.5.1', inst)      # Apple Silicon
+        self.assertIn("updater.py --install-deps", inst)   # torch theo chip: updater.py
+        self.assertIn("xcode-select", inst)                # git không cần Homebrew
+        self.assertIn("uv python install 3.11", inst)      # Python không cần Homebrew
+        self.assertIn("evermeet.cx/ffmpeg/info/", inst)    # ffmpeg Intel không cần Homebrew
+        self.assertNotIn("brew install python", inst)
+        for name in ("start_mac.command", "update_mac.command"):
+            self.assertIn("tools/ffmpeg", (ROOT / name).read_text(encoding="utf-8"), name)
 
     def test_bash_syntax(self):
         import shutil
         bash = shutil.which("bash")
         if not bash:
             self.skipTest("không có bash")
-        for name in ("install_mac.command", "start_mac.command"):
+        for name in ("install_mac.command", "start_mac.command", "update_mac.command"):
             r = subprocess.run([bash, "-n", str(ROOT / name)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
 

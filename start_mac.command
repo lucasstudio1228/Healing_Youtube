@@ -6,8 +6,8 @@
 cd "$(dirname "$0")" || exit 1
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
-# Homebrew (ffmpeg) trong PATH khi mở bằng Finder
-for b in /opt/homebrew/bin /usr/local/bin; do
+# ffmpeg trong PATH khi mở bằng Finder: Homebrew, hoặc tools/ffmpeg (Mac Intel không brew)
+for b in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin" "$(pwd)/tools/ffmpeg"; do
   case ":$PATH:" in *":$b:"*) ;; *) [ -d "$b" ] && PATH="$b:$PATH" ;; esac
 done
 export PATH
